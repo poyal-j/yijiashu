@@ -593,6 +593,12 @@ class WishlistItem(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="wanted", index=True)  # wanted / purchased
     purchased_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     purchased_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # V1.1 已购转馆藏：转换后关联书目（不自动删除清单项）；为空表示尚未转换
+    converted_edition_id: Mapped[int | None] = mapped_column(
+        ForeignKey("editions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    converted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    converted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)

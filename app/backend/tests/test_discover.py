@@ -913,3 +913,109 @@ def test_auto_retry_email_unconfigured_is_visible_and_does_not_crash(auth_client
     audit = db.scalars(select(AuditLog).where(AuditLog.action == "discover.report.notify")).all()
     assert len(audit) == 1 and audit[0].after_json["sent"] is False
     assert audit[0].after_json["skipped"] is True
+
+
+def test_wishlist_convert_purchased_to_edition_with_copy_and_idempotency(auth_client, db):
+    from app.models import Copy
+
+    # 未购买不可转馆藏
+    w = auth_client.post(
+        "/api/discover/wishlist",
+        json={"title": "医院运营管理（想买转馆藏）", "authors": ["张三", "李四"], "publisher": "人民卫生出版社", "isbn13": ISBN_B, "source_url": PUBLIC_URL, "note": "已下单"},
+        headers=CSRF,
+    )
+    assert w.status_code == 200, w.text
+    item_id = w.json()["item"]["id"]
+    not_bought = auth_client.post(
+        f"/api/discover/wishlist/{item_id}/convert", json={"shelf_level_code": "A01"}, headers=CSRF
+    )
+    assert not_bought.status_code == 400 and not_bought.json()["code"] == "WISHLIST_NOT_PURCHASED"
+    # 标记已购买
+    p = auth_client.patch(f"/api/discover/wishlist/{item_id}", json={"status": "purchased"}, headers=CSRF)
+    assert p.status_code == 200
+    # 非法架位
+    bad = auth_client.post(f"/api/discover/wishlist/{item_id}/convert", json={"shelf_level_code": "Z99"}, headers=CSRF)
+    assert bad.status_code == 400 and bad.json()["code"] == "VALIDATION_ERROR"
+
+    before_editions = len(db.scalars(select(Edition)).all())
+    r = auth_client.post(
+        f"/api/discover/wishlist/{item_id}/convert", json={"shelf_level_code": "A01"}, headers=CSRF
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["duplicate"] is False and data["created"] is True and data["linked_existing"] is False
+    edition_id = data["edition"]["id"]
+    assert data["edition"]["title"] == "医院运营管理（想买转馆藏）"
+    assert data["edition"]["isbn13"] == ISBN_B
+    assert data["edition"]["author_text"] == "张三、李四"
+    assert data["copy"]["shelf_level_code"] == "A01" and data["copy"]["status"] == "on_shelf"
+    assert data["item"]["converted_edition_id"] == edition_id
+    assert data["item"]["converted_at"] is not None and data["item"]["converted_by_name"]
+    assert len(db.scalars(select(Edition)).all()) == before_editions + 1
+    ed = db.get(Edition, edition_id)
+    assert ed is not None and ed.isbn13 == ISBN_B and ed.raw_isbn == ISBN_B
+    assert "isbn13" in (ed.manual_fields_json or [])
+    assert any(isinstance(src, dict) and src.get("type") == "wishlist" for src in (ed.sources_json or []))
+    copy_count = len(db.scalars(select(Copy).where(Copy.edition_id == edition_id)).all())
+    assert copy_count == 1
+
+    # 重复调用幂等：不建重复书、不加复本
+    r2 = auth_client.post(
+        f"/api/discover/wishlist/{item_id}/convert", json={"shelf_level_code": "A02"}, headers=CSRF
+    )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["duplicate"] is True and r2.json()["edition"]["id"] == edition_id
+    assert len(db.scalars(select(Edition)).all()) == before_editions + 1
+    assert len(db.scalars(select(Copy).where(Copy.edition_id == edition_id)).all()) == 1
+    # 清单保留并标记已转馆藏；审计记录
+    wl = auth_client.get("/api/discover/wishlist").json()
+    target = next(i for i in wl["items"] if i["id"] == item_id)
+    assert target["converted_edition_id"] == edition_id and target["converted_by_name"]
+    audit = db.scalars(select(AuditLog).where(AuditLog.action == "discover.wishlist.convert")).all()
+    assert len(audit) == 1 and audit[0].after_json["created_edition"] is True
+    hist = auth_client.get("/api/history", params={"action": "discover", "limit": 20}).json()
+    assert any("想买转馆藏" in (row.get("action_label") or "") for row in (hist.get("items") or []))
+
+
+def test_wishlist_convert_links_existing_isbn_edition_and_adds_copy(auth_client, db):
+    from app.models import Copy
+
+    # 已有同 ISBN 书目（直接写 isbn，模拟扫码/AI 入库）
+    existing_id = _create_edition(auth_client, "医院战略管理（已有书目）")
+    db.expire_all()
+    ed = db.get(Edition, existing_id)
+    ed.isbn13 = ISBN_C
+    db.commit()
+    before_editions = len(db.scalars(select(Edition)).all())
+
+    w = auth_client.post(
+        "/api/discover/wishlist",
+        json={"title": "医院战略管理（已有书目）", "isbn13": ISBN_C},
+        headers=CSRF,
+    )
+    assert w.status_code == 200
+    item_id = w.json()["item"]["id"]
+    auth_client.patch(f"/api/discover/wishlist/{item_id}", json={"status": "purchased"}, headers=CSRF)
+    r = auth_client.post(f"/api/discover/wishlist/{item_id}/convert", json={"shelf_level_code": "A01"}, headers=CSRF)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["linked_existing"] is True and data["created"] is False
+    assert data["edition"]["id"] == existing_id
+    assert data["copy"]["shelf_level_code"] == "A01" and data["copy"]["edition_id"] == existing_id
+    assert len(db.scalars(select(Edition)).all()) == before_editions  # 未新建书目
+    assert len(db.scalars(select(Copy).where(Copy.edition_id == existing_id)).all()) >= 1
+
+    # 不选架位：仅关联已有书目，不新增复本
+    existing2_id = _create_edition(auth_client, "医院运营新论（已有书目）")
+    db.expire_all()
+    ed2 = db.get(Edition, existing2_id)
+    ed2.isbn13 = ISBN_D
+    db.commit()
+    w2 = auth_client.post("/api/discover/wishlist", json={"title": "医院运营新论（已有书目）", "isbn13": ISBN_D}, headers=CSRF)
+    item2 = w2.json()["item"]["id"]
+    auth_client.patch(f"/api/discover/wishlist/{item2}", json={"status": "purchased"}, headers=CSRF)
+    copies_before = len(db.scalars(select(Copy).where(Copy.edition_id == existing2_id)).all())
+    r2 = auth_client.post(f"/api/discover/wishlist/{item2}/convert", json={"shelf_level_code": None}, headers=CSRF)
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["linked_existing"] is True and r2.json()["copy"] is None
+    assert len(db.scalars(select(Copy).where(Copy.edition_id == existing2_id)).all()) == copies_before

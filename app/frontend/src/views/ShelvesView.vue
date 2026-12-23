@@ -11,6 +11,7 @@ import BaseSheet from '../components/BaseSheet.vue'
 import BookCover from '../components/BookCover.vue'
 import CopyOperationSheet from '../components/CopyOperationSheet.vue'
 import Icon from '../components/Icon.vue'
+import LevelPhotoPanel from '../components/LevelPhotoPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import SpineRow from '../components/SpineRow.vue'
 import {
@@ -223,6 +224,13 @@ function openLevel(code: string): void {
 
 function retryLevel(): void {
   openLevel(levelCode.value)
+}
+
+function onLevelPhotoUpdated(url: string | null): void {
+  if (levelDetail.value) levelDetail.value.photo_url = url
+  const shelf = shelves.value.find((s) => s.levels.some((l) => l.code === levelCode.value))
+  const level = shelf?.levels.find((l) => l.code === levelCode.value)
+  if (level) level.photo_url = url
 }
 
 function goScan(): void {
@@ -648,6 +656,11 @@ onMounted(() => {
         </div>
       </div>
       <template v-else-if="levelDetail">
+        <LevelPhotoPanel
+          :level-code="levelDetail.code"
+          :photo-url="levelDetail.photo_url"
+          @updated="onLevelPhotoUpdated"
+        />
         <SpineRow :count="levelDetail.book_count" :seed="levelDetail.code" :max="24" style="margin-bottom: 14px" />
         <div class="section-head" style="margin-top: 6px">
           <h3 class="section-title">本层图书</h3>

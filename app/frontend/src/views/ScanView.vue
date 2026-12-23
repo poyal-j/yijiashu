@@ -24,10 +24,17 @@ import {
   submitScanEntry,
   undoScan,
 } from '../api'
+import { auth } from '../auth'
 import { EBOOK_STATUS_LABEL, SAMPLE_STATUS_LABEL, SAMPLE_TYPE_FALLBACK_LABEL } from '../constants'
 import type { PillTone } from '../constants'
 import { playScanFeedback, primeAudio } from '../feedback'
 import { P0_ENABLED } from '../features'
+import {
+  addOfflineScan,
+  offlineScansForUser,
+  removeOfflineScan,
+  type OfflineScanItem,
+} from '../offlineScanQueue'
 import { getLastLevel, setLastLevel } from '../prefs'
 import { showToast, toastError } from '../toast'
 import type {
@@ -81,6 +88,10 @@ interface ScanRecord {
   scannedAt: string
   sampleType: string | null
   budgetPaused: boolean
+  /** V1.1 离线队列：尚未同步到服务端的本地记录 */
+  pendingSync?: boolean
+  syncError?: string | null
+  offlineTarget?: string | null
 }
 
 interface LevelOption {
@@ -134,6 +145,13 @@ const busy = ref(false)
 const undoBusy = ref(false)
 const scanNotice = ref<ScanNotice | null>(null)
 const fallbackError = ref('')
+
+/* ------------------------------ V1.1 离线扫码队列 ------------------------------ */
+const online = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
+const offlineQueue = ref<OfflineScanItem[]>([])
+const syncingOffline = ref(false)
+const offlineSyncMessage = ref('')
+let offlineSyncTimer: number | undefined
 
 /* ------------------------------ 普通模式：书架 / 层位 / 会话 ------------------------------ */
 
@@ -282,6 +300,8 @@ const readyForScan = computed(() => {
   if (activeNormalTab.value === 'quick') return true
   if (!targetLevel.value) return false
   if (activeNormalTab.value === 'continuous') {
+    // 离线时允许直接扫码入队（无需先建立服务端会话；同步时再按目标层位补建会话）
+    if (!online.value) return true
     return Boolean(sessions.continuous && !sessions.continuous.finished_at)
   }
   return true
@@ -299,6 +319,9 @@ const pausedHint = computed(() => {
     return ''
   }
   if (activeNormalTab.value === 'quick') return ''
+  if (!online.value) {
+    return targetLevel.value ? '' : '离线扫码需先选择目标层位（可联网加载一次架位后使用）'
+  }
   if (shelvesLoading.value) return '正在加载书架…'
   if (shelvesError.value) return '书架加载失败，请重试'
   if (!targetLevel.value) return '请先选择录入位置'
@@ -313,6 +336,8 @@ const quickBusy = computed(() => busy.value && !isP0.value && activeNormalTab.va
 
 const canFinish = computed(() => {
   if (activeNormalTab.value === 'quick' && !isP0.value) return false
+  // 离线或有待同步记录时不允许封存会话：需先联网同步，避免把未入库记录当成已封存
+  if (!isP0.value && (!online.value || offlineQueue.value.length > 0 || syncingOffline.value)) return false
   const session = currentSession.value
   return Boolean(session && !session.finished_at) || records.value.length > 0
 })
@@ -323,6 +348,7 @@ const canUndo = computed(() => {
   const list = records.value
   if (!session || session.finished_at || !list.length) return false
   const last = list[0]
+  if (last.pendingSync) return false
   if (last.entryId == null) return false
   // P0 重复样本：后端会复用既有样本，撤销会误删已有样本（甚至已核对样本）→ 前端禁止撤销；
   // 误扫请到 P0 页面删除样本（仅移除样本关系，不删除书目与任务）。
@@ -1185,6 +1211,8 @@ async function confirmLevelSwitch(): Promise<void> {
 
 function recordTitle(record: ScanRecord): string {
   if (record.title.trim()) return record.title
+  if (record.pendingSync) return '待联网同步'
+  if (record.syncError) return '离线同步失败'
   if (record.duplicate && record.copyAdded) return '已新增复本'
   if (record.jobStatus === 'queued' || record.jobStatus === 'running' || record.p0Status === 'pending') {
     return '正在查询书名…'
@@ -1195,6 +1223,15 @@ function recordTitle(record: ScanRecord): string {
 
 function recordSub(record: ScanRecord): string {
   const parts: string[] = []
+  if (record.pendingSync) {
+    parts.push('离线扫码')
+    if (record.offlineTarget) parts.push(`目标 ${record.offlineTarget}`)
+    return parts.join(' · ')
+  }
+  if (record.syncError) {
+    parts.push('同步失败')
+    return parts.join(' · ')
+  }
   if (record.sampleType) parts.push(sampleTypeLabel(record.sampleType))
   if (record.editionStatement) parts.push(record.editionStatement)
   if (record.duplicate && record.copyAdded && targetLevel.value) parts.push(`已加入 ${targetLevel.value}`)
@@ -1202,6 +1239,8 @@ function recordSub(record: ScanRecord): string {
 }
 
 function recordStatus(record: ScanRecord): RecordStatusView {
+  if (record.pendingSync) return { label: '待同步', tone: 'warn' }
+  if (record.syncError) return { label: '同步失败', tone: 'danger' }
   if (record.duplicate && record.copyAdded) return { label: '已新增复本', tone: 'green' }
   if (record.duplicate) return { label: record.p0SampleId ? '样本已存在' : '已有版本', tone: 'warn' }
   if (record.jobStatus === 'failed' || record.p0Status === 'failed') return { label: '查询失败', tone: 'danger' }
@@ -1237,6 +1276,7 @@ function recordCover(record: ScanRecord): CoverBook {
 }
 
 function isRecordClickable(record: ScanRecord): boolean {
+  if (record.pendingSync || record.syncError) return false
   return Boolean(record.editionId || record.p0SampleId)
 }
 
@@ -1295,6 +1335,268 @@ function makeRecord(
   }
 }
 
+/* ------------------------------ V1.1 离线扫码队列辅助 ------------------------------ */
+
+function currentUserId(): number | null {
+  return auth.user?.id ?? null
+}
+
+function refreshOfflineQueue(): void {
+  offlineQueue.value = offlineScansForUser(currentUserId())
+}
+
+function isNetworkError(err: unknown): boolean {
+  return (err instanceof ApiError && err.status === 0) || err instanceof TypeError
+}
+
+function pendingRecordFromQueue(item: OfflineScanItem): ScanRecord {
+  return {
+    key: item.client_uuid,
+    clientUuid: item.client_uuid,
+    rawBarcode: item.raw_barcode,
+    isbn13: null,
+    title: '',
+    authors: [],
+    editionStatement: null,
+    coverUrl: null,
+    categoryL1: null,
+    editionId: null,
+    copyId: null,
+    p0SampleId: null,
+    jobId: null,
+    infoStatus: null,
+    p0Status: null,
+    jobStatus: null,
+    jobError: null,
+    result: 'created',
+    duplicate: false,
+    copyAdded: false,
+    entryId: null,
+    scannedAt: item.created_at,
+    sampleType: null,
+    budgetPaused: false,
+    pendingSync: true,
+    offlineTarget: item.target_level_code,
+  }
+}
+
+function restorePendingRecords(): void {
+  refreshOfflineQueue()
+  for (const item of offlineQueue.value) {
+    if (recordsByMode.continuous.some((record) => record.key === item.client_uuid)) continue
+    recordsByMode.continuous.push(pendingRecordFromQueue(item))
+  }
+  if (offlineQueue.value.length) {
+    recordsByMode.continuous.sort((a, b) => (a.scannedAt < b.scannedAt ? 1 : -1))
+  }
+}
+
+function enqueueOfflineRecord(raw: string, clientUuid: string, source: FlowSource): boolean {
+  const target = targetLevel.value
+  if (!target) {
+    setFlowError(source, '请先选择录入位置；离线扫码需要先确定目标层位')
+    return false
+  }
+  const session =
+    sessions.continuous &&
+    !sessions.continuous.finished_at &&
+    sessions.continuous.target_level_code === target
+      ? sessions.continuous
+      : null
+  const item: OfflineScanItem = {
+    client_uuid: clientUuid,
+    raw_barcode: raw,
+    session_id: session?.id ?? null,
+    target_level_code: target,
+    user_id: currentUserId(),
+    created_at: new Date().toISOString(),
+  }
+  const existing = offlineQueue.value.some((entry) => entry.client_uuid === clientUuid)
+  if (!existing) {
+    const all = addOfflineScan(item)
+    offlineQueue.value = all.filter((entry) => entry.user_id === currentUserId())
+    recordsByMode.continuous = [
+      pendingRecordFromQueue(item),
+      ...recordsByMode.continuous.filter((record) => record.key !== clientUuid),
+    ]
+  }
+  if (source === 'manual') {
+    manualOpen.value = false
+    manualValue.value = ''
+    manualError.value = ''
+  }
+  scanNotice.value = {
+    tone: 'warn',
+    message: `当前处于离线状态：已将 ${raw} 暂存到本机离线队列（目标层位 ${target}）。联网后会自动同步；同一记录不会重复入库。`,
+  }
+  showToast('已加入离线队列，联网后自动同步', 'info', 3200)
+  return true
+}
+
+function setOfflineSyncError(err: unknown, fallback: string): void {
+  scanNotice.value = { tone: 'danger', message: `${fallback}：${errorMessageOf(err, '请稍后重试')}` }
+}
+
+async function syncOfflineQueue(manual = false): Promise<void> {
+  if (syncingOffline.value) return
+  if (busy.value) {
+    if (manual) showToast('正在处理扫码，请稍候再同步', 'info')
+    return
+  }
+  refreshOfflineQueue()
+  const items = [...offlineQueue.value]
+  if (!items.length) {
+    if (manual) showToast('没有待同步的离线扫码记录', 'info')
+    return
+  }
+  if (!online.value) {
+    if (manual) showToast('当前仍处于离线状态，联网后再同步', 'info')
+    return
+  }
+  syncingOffline.value = true
+  offlineSyncMessage.value = ''
+  let ok = 0
+  let failed = 0
+  let duplicates = 0
+  const errors: string[] = []
+  try {
+    for (const item of items) {
+      if (!online.value) break
+      try {
+        const response = await submitQueuedScan(item)
+        removeOfflineScan(item.client_uuid)
+        refreshOfflineQueue()
+        recordsByMode.continuous = recordsByMode.continuous.filter((record) => record.key !== item.client_uuid)
+        const record = makeRecord(response, 'continuous', item.raw_barcode, item.client_uuid, null)
+        recordsByMode.continuous.unshift(record)
+        if (response.duplicate) duplicates += 1
+        for (const sid of [item.session_id, sessions.continuous?.id]) {
+          if (sid) pendingUuids.delete(`${sid}:${item.raw_barcode}`)
+        }
+        if (response.job && (response.job.status === 'queued' || response.job.status === 'running')) {
+          kickPolling()
+        } else if (response.job && isTerminal(response.job.status)) {
+          void hydrateRecord(record)
+        }
+        ok += 1
+      } catch (err) {
+        if (isNetworkError(err) || !online.value) {
+          errors.push('网络中断，剩余离线记录将在恢复网络后继续同步')
+          break
+        }
+        // 服务端明确拒绝（ISBN 无效、层位不存在等）：移出队列、保留失败记录供查看，不无限重试
+        failed += 1
+        const message = errorMessageOf(err, '同步失败')
+        errors.push(`${item.raw_barcode}：${message}`)
+        removeOfflineScan(item.client_uuid)
+        refreshOfflineQueue()
+        const existing = recordsByMode.continuous.find((record) => record.key === item.client_uuid)
+        if (existing) {
+          existing.pendingSync = false
+          existing.syncError = message
+        } else {
+          recordsByMode.continuous.unshift({
+            ...pendingRecordFromQueue(item),
+            pendingSync: false,
+            syncError: message,
+          })
+        }
+      }
+    }
+  } finally {
+    syncingOffline.value = false
+    refreshOfflineQueue()
+  }
+  if (ok > 0) {
+    offlineSyncMessage.value = `已同步 ${ok} 条${duplicates ? `（其中 ${duplicates} 条为已收藏重复提示）` : ''}${failed ? `，失败 ${failed} 条` : ''}`
+    scanNotice.value = {
+      tone: errors.length && failed ? 'warn' : 'info',
+      message: `离线扫码同步完成：成功 ${ok} 条${duplicates ? `（重复 ${duplicates} 条）` : ''}${failed ? `；失败 ${failed} 条（已保留失败记录，可手动重新扫码）` : ''}。`,
+    }
+    showToast(`离线记录已同步 ${ok} 条`, 'success')
+  }
+  if (errors.length && (failed > 0 || ok === 0)) {
+    scanNotice.value = { tone: 'danger', message: `离线扫码同步：${errors.join('；')}` }
+  }
+  if (manual && !ok && !failed && !errors.length) showToast('没有可同步的记录', 'info')
+}
+
+async function submitQueuedScan(item: OfflineScanItem): Promise<ScanEntryResponse> {
+  let session =
+    sessions.continuous &&
+    !sessions.continuous.finished_at &&
+    sessions.continuous.target_level_code === item.target_level_code
+      ? sessions.continuous
+      : null
+  let sessionId: number | null = item.session_id ?? session?.id ?? null
+  if (sessionId) {
+    try {
+      return await submitScanEntry({
+        session_id: sessionId,
+        client_uuid: item.client_uuid,
+        raw_barcode: item.raw_barcode,
+        p0_sample_type: null,
+      })
+    } catch (err) {
+      if (isNetworkError(err)) throw err
+      // 原会话已封存/不存在：按目标层位重新建一个连续会话后重试（client_uuid 仍幂等）
+      if (!(err instanceof ApiError && [404, 409].includes(err.status))) throw err
+    }
+  }
+  if (!session) {
+    const { session: created } = await createScanSession({
+      mode: 'continuous',
+      target_level_code: item.target_level_code,
+      p0_batch_id: null,
+      device_id: getDeviceId(),
+    })
+    sessions.continuous = created
+    session = created
+    sessionId = created.id
+  }
+  if (!session) throw new Error('扫码会话未就绪，请稍后重试')
+  return await submitScanEntry({
+    session_id: session.id,
+    client_uuid: item.client_uuid,
+    raw_barcode: item.raw_barcode,
+    p0_sample_type: null,
+  })
+}
+
+function handleOnline(): void {
+  online.value = true
+  refreshOfflineQueue()
+  if (offlineQueue.value.length) {
+    showToast('网络已恢复，正在同步离线记录…', 'info')
+    void syncOfflineQueue()
+    return
+  }
+  if (!isP0.value && activeNormalTab.value === 'continuous' && targetLevel.value && !sessions.continuous) {
+    void ensureContinuousSession()
+  }
+}
+
+function handleOffline(): void {
+  online.value = false
+  refreshOfflineQueue()
+  if (isP0.value) return
+  scanNotice.value = {
+    tone: 'warn',
+    message: '网络已断开：连续扫码会先保存到本机离线队列，恢复网络后自动同步；同一记录不会重复入库。',
+  }
+  if (activeNormalTab.value === 'continuous') {
+    showToast('网络已断开，已进入离线扫码模式', 'info', 2800)
+  }
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState !== 'visible') return
+  refreshOfflineQueue()
+  if (online.value && offlineQueue.value.length && !syncingOffline.value) {
+    void syncOfflineQueue()
+  }
+}
+
 /* ------------------------------ 提交扫码（连续 / P0 / 新增确认） ------------------------------ */
 
 async function submitEntryFlow(raw: string, source: FlowSource): Promise<boolean> {
@@ -1314,8 +1616,17 @@ async function submitEntryFlow(raw: string, source: FlowSource): Promise<boolean
       return false
     }
   } else {
+    if (!targetLevel.value) {
+      setFlowError(source, '请先选择录入位置')
+      return false
+    }
+    // 离线：直接把本次扫码写入本机队列（无需先建立服务端会话）
+    if (!online.value) {
+      return enqueueOfflineRecord(raw, uuid(), source)
+    }
     session = await ensureContinuousSession()
     if (!session) {
+      if (!online.value) return enqueueOfflineRecord(raw, uuid(), source)
       setFlowError(source, sessionError.value || '扫码会话未就绪，请重试')
       return false
     }
@@ -1337,6 +1648,10 @@ async function submitEntryFlow(raw: string, source: FlowSource): Promise<boolean
     })
     pendingUuids.delete(key)
   } catch (err) {
+    // 提交时网络中断/断网：保留同一 client_uuid 入队；服务端若已处理，恢复后重发会幂等返回原结果
+    if (mode === 'continuous' && (isNetworkError(err) || !online.value)) {
+      return enqueueOfflineRecord(raw, clientUuid, source)
+    }
     if (err instanceof ApiError && err.status >= 400 && err.status < 500) pendingUuids.delete(key)
     throw err
   }
@@ -2000,12 +2315,26 @@ watch(
 
 onMounted(() => {
   window.addEventListener('pointerdown', primeAudio, { passive: true })
+  window.addEventListener('online', handleOnline)
+  window.addEventListener('offline', handleOffline)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  online.value = typeof navigator === 'undefined' ? true : navigator.onLine
+  restorePendingRecords()
   if (isP0.value) void initP0()
   else void activateTab(activeNormalTab.value, true)
+  // 启动后若已有待同步记录且在线，稍后自动同步（等待激活/登录态与架位就绪）
+  offlineSyncTimer = window.setTimeout(() => {
+    refreshOfflineQueue()
+    if (online.value && offlineQueue.value.length) void syncOfflineQueue()
+  }, 900)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', primeAudio)
+  window.removeEventListener('online', handleOnline)
+  window.removeEventListener('offline', handleOffline)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  if (offlineSyncTimer) window.clearTimeout(offlineSyncTimer)
   stopPolling()
 })
 </script>
@@ -2171,6 +2500,49 @@ onBeforeUnmount(() => {
             class="notice__close"
             aria-label="关闭提示"
             @click="scanNotice = null"
+          >
+            <Icon name="close" :size="14" />
+          </button>
+        </div>
+
+        <!-- V1.1 离线扫码队列提示（仅普通模式；P0 不走离线队列） -->
+        <div
+          v-if="!isP0 && (!online || offlineQueue.length > 0 || syncingOffline || offlineSyncMessage)"
+          class="notice scan-notice offline-notice"
+          :class="!online || offlineQueue.length > 0 ? 'notice--warn' : 'notice--mist'"
+          role="status"
+          data-offline-banner
+        >
+          <Icon name="cloud" :size="16" class="notice__icon" />
+          <div class="notice__body">
+            <template v-if="!online">
+              当前离线：连续扫码（相机或右上角“手动输入”）会先保存到本机离线队列，恢复网络后自动同步；<b>同一条记录不会重复入库</b>。
+              <template v-if="offlineQueue.length"> 现有 <b data-offline-count>{{ offlineQueue.length }}</b> 条待同步。</template>
+            </template>
+            <template v-else-if="syncingOffline">
+              正在同步离线扫码记录…<template v-if="offlineQueue.length"> 剩余 {{ offlineQueue.length }} 条</template>
+            </template>
+            <template v-else-if="offlineQueue.length">
+              有 <b data-offline-count>{{ offlineQueue.length }}</b> 条离线扫码记录待同步。
+              <template v-if="offlineSyncMessage"> {{ offlineSyncMessage }}</template>
+            </template>
+            <template v-else>{{ offlineSyncMessage }}</template>
+          </div>
+          <button
+            v-if="online && offlineQueue.length > 0 && !syncingOffline"
+            type="button"
+            class="btn btn--outline btn--sm"
+            data-offline-sync
+            @click="syncOfflineQueue(true)"
+          >
+            <Icon name="refresh" :size="14" />立即同步
+          </button>
+          <button
+            v-if="offlineSyncMessage && online && !offlineQueue.length"
+            type="button"
+            class="notice__close"
+            aria-label="关闭同步提示"
+            @click="offlineSyncMessage = ''"
           >
             <Icon name="close" :size="14" />
           </button>

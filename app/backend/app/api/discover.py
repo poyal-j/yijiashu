@@ -12,6 +12,7 @@ from ..schemas import (
     KeyCandidateDecisionRequest,
     RecommendationFeedbackRequest,
     ResearchReportGenerateRequest,
+    WishlistConvertRequest,
     WishlistCreateRequest,
     WishlistUpdateRequest,
 )
@@ -109,6 +110,20 @@ def delete_wishlist_item(
     request_id: str = Depends(get_request_id),
 ):
     return discover_service.wishlist_delete(db, user, item_id, request_id=request_id)
+
+
+@router.post("/discover/wishlist/{item_id}/convert")
+def convert_wishlist_item(
+    item_id: int,
+    payload: WishlistConvertRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    request_id: str = Depends(get_request_id),
+):
+    """已购想买条目转馆藏：关联已有 ISBN 书目或新建书目，可选在架复本；幂等。"""
+    return discover_service.wishlist_convert(
+        db, user, item_id, payload.model_dump(), request_id=request_id
+    )
 
 
 @router.get("/discover/key-candidates")

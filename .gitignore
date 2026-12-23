@@ -28,6 +28,7 @@ app/docs/*
 !app/docs/分册独立书目-接口与页面契约.md
 !app/docs/分册独立书目-使用说明.md
 !app/docs/V1.1-发现与想买-使用说明.md
+!app/docs/V1.1-层位照片-离线扫码-已购转馆藏-使用说明.md
 app/README.md
 app/frontend/README.md
 

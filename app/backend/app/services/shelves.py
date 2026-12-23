@@ -23,6 +23,7 @@ from ..db import utcnow
 from ..errors import AppError, conflict, not_found
 from ..models import Category, Contributor, Copy, Edition, EditionContributor, ScanSession, Shelf, ShelfLevel, User
 from .audit import record_audit
+from .level_photo import level_photo_url
 from .rules import get_authors
 from .serializers import level_label
 
@@ -68,6 +69,7 @@ def _shelf_dict(shelf: Shelf, levels: list[ShelfLevel], counts: dict[str, int]) 
                 "code": lv.code,
                 "level_no": lv.level_no,
                 "book_count": counts.get(lv.code, 0),
+                "photo_url": level_photo_url(lv),
             }
             for lv in sorted(levels, key=lambda x: (x.level_no, x.id))
         ],
@@ -154,6 +156,7 @@ def level_books(db: Session, code: str) -> dict:
         "level_no": level.level_no,
         "label": level_label(level.code),
         "book_count": len(books),
+        "photo_url": level_photo_url(level),
         "books": books,
     }
 

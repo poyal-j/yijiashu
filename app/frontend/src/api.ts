@@ -61,6 +61,7 @@ import type {
   StatsOverview,
   UndoScanResponse,
   User,
+  WishlistConvertResponse,
   WishlistCreatePayload,
   WishlistItem,
   WishlistListResponse,
@@ -385,6 +386,51 @@ export async function uploadEditionCover(id: number, file: File): Promise<{ edit
 
 export async function deleteEditionCover(id: number): Promise<{ edition: EditionDetail }> {
   return request<{ edition: EditionDetail }>(`/editions/${id}/cover`, { method: 'DELETE' })
+}
+
+/* ------------------------------ V1.1 层位实拍照片 ------------------------------ */
+
+/** 上传/更换层位照片（multipart；服务端压缩并去 EXIF）。 */
+export async function uploadLevelPhoto(
+  code: string,
+  file: File,
+): Promise<{ level: ShelfLevelDetail; photo_url: string | null }> {
+  const body = new FormData()
+  body.append('file', file, file.name || 'level.jpg')
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 60000)
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/shelves/levels/${encodeURIComponent(code)}/photo`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'X-Yijiashu-Request': '1' },
+      body,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError(0, 'TIMEOUT', '层位照片上传超时，请检查网络后重试')
+    }
+    throw new ApiError(0, 'NETWORK_ERROR', '网络连接失败，请检查网络后重试')
+  } finally {
+    window.clearTimeout(timer)
+  }
+  if (!response.ok) {
+    const apiError = await parseErrorResponse(response)
+    if (response.status === 401) notifyUnauthorized()
+    throw apiError
+  }
+  return (await response.json()) as { level: ShelfLevelDetail; photo_url: string | null }
+}
+
+export async function deleteLevelPhoto(
+  code: string,
+): Promise<{ level: ShelfLevelDetail; photo_url: string | null }> {
+  return request<{ level: ShelfLevelDetail; photo_url: string | null }>(
+    `/shelves/levels/${encodeURIComponent(code)}/photo`,
+    { method: 'DELETE' },
+  )
 }
 
 /* ------------------------------ 任务 ------------------------------ */
@@ -808,6 +854,18 @@ export async function updateWishlistItem(
 
 export async function deleteWishlistItem(itemId: number): Promise<{ deleted: boolean; id: number }> {
   return request<{ deleted: boolean; id: number }>(`/discover/wishlist/${itemId}`, { method: 'DELETE' })
+}
+
+/** 已购想买条目转馆藏（幂等；shelf_level_code 为空=暂不入架）。 */
+export async function convertWishlistItem(
+  itemId: number,
+  shelfLevelCode: string | null,
+): Promise<WishlistConvertResponse> {
+  return request<WishlistConvertResponse>(`/discover/wishlist/${itemId}/convert`, {
+    method: 'POST',
+    body: { shelf_level_code: shelfLevelCode },
+    timeoutMs: 30000,
+  })
 }
 
 export async function getKeyCandidates(status?: string): Promise<KeyCandidateListResponse> {

@@ -8,6 +8,7 @@ import PageHeader from '../components/PageHeader.vue'
 import StatusPill from '../components/StatusPill.vue'
 import {
   ApiError,
+  convertWishlistItem,
   createWishlistItem,
   decideKeyCandidate,
   deleteWishlistItem,
@@ -17,6 +18,7 @@ import {
   getDiscoverOverview,
   getKeyCandidates,
   getResearchReport,
+  getShelves,
   getWishlist,
   updateWishlistItem,
 } from '../api'
@@ -27,6 +29,8 @@ import type {
   DiscoverRecommendation,
   ResearchReportDetail,
   ResearchReportSummary,
+  Shelf,
+  WishlistConvertResponse,
   WishlistItem,
 } from '../types'
 import { formatDate, formatDateTime } from '../utils'
@@ -445,6 +449,77 @@ async function saveNote(): Promise<void> {
     noteError.value = errorMessageOf(err, '备注保存失败，请稍后重试')
   } finally {
     noteSaving.value = false
+  }
+}
+
+/* ------------------------------ 已购转馆藏 ------------------------------ */
+const convertOpen = ref(false)
+const convertTarget = ref<WishlistItem | null>(null)
+const convertShelves = ref<Shelf[]>([])
+const convertShelf = ref('')
+const convertLoading = ref(false)
+const convertSaving = ref(false)
+const convertError = ref('')
+const convertResult = ref<WishlistConvertResponse | null>(null)
+
+const convertLevels = computed(() => {
+  const levels: { code: string; label: string; count: number }[] = []
+  for (const shelf of convertShelves.value) {
+    for (const level of shelf.levels ?? []) {
+      levels.push({ code: level.code, label: `${level.code} 层 · ${shelf.name}（${level.book_count} 册）`, count: level.book_count })
+    }
+  }
+  return levels
+})
+
+async function openConvertSheet(item: WishlistItem): Promise<void> {
+  convertTarget.value = item
+  convertResult.value = null
+  convertError.value = ''
+  convertShelf.value = ''
+  convertOpen.value = true
+  convertLoading.value = true
+  try {
+    const res = await getShelves()
+    convertShelves.value = res.items
+    if (res.items.length && res.items[0].levels?.length) {
+      convertShelf.value = res.items[0].levels[0].code
+    }
+  } catch (err) {
+    convertError.value = errorMessageOf(err, '架位加载失败，请稍后重试')
+  } finally {
+    convertLoading.value = false
+  }
+}
+
+function onConvertClose(): void {
+  if (convertSaving.value) return
+  convertOpen.value = false
+  convertTarget.value = null
+  convertResult.value = null
+  convertError.value = ''
+}
+
+async function confirmConvert(): Promise<void> {
+  const target = convertTarget.value
+  if (!target || convertSaving.value) return
+  convertSaving.value = true
+  convertError.value = ''
+  try {
+    const res = await convertWishlistItem(target.id, convertShelf.value || null)
+    convertResult.value = res
+    await refreshAll(true)
+    if (res.duplicate) {
+      showToast('该书已转过馆藏，已打开关联书目', 'info')
+    } else if (res.linked_existing) {
+      showToast(res.copy ? '已关联已有书目并追加一册到架位' : '已关联馆藏已有书目', 'success')
+    } else {
+      showToast(res.copy ? '已新建书目并入库到架位' : '已新建书目（暂不入架）', 'success')
+    }
+  } catch (err) {
+    convertError.value = errorMessageOf(err, '转馆藏失败，请稍后重试')
+  } finally {
+    convertSaving.value = false
   }
 }
 
@@ -1112,7 +1187,8 @@ onMounted(() => {
           <div>
             <h2 class="panel-title">想买清单</h2>
             <p class="panel-desc">
-              月报推荐加入的书与手动添加的书都在这里；购买后可标记「已购买」，再前往扫码或「无 ISBN 录入」完成馆藏入库（清单不会自动生成馆藏）。
+              月报推荐加入的书与手动添加的书都在这里；购买后标记「已购买」，再点「转为馆藏」：可按 ISBN 关联已有书目或新建书目，并选择架位追加一册复本（也可暂不入架）。
+              转馆藏不会自动调用 AI 查询（新书目可在详情页按需“重新获取资料”），也不会自动删除清单项。
             </p>
           </div>
           <button type="button" class="btn btn--primary btn--sm" data-wishlist-add @click="openWishSheet">
@@ -1196,6 +1272,17 @@ onMounted(() => {
               </div>
               <div class="wish-card__actions">
                 <button
+                  v-if="item.status === 'purchased' && !item.converted_edition_id"
+                  type="button"
+                  class="btn btn--primary btn--sm"
+                  :disabled="busyWish !== null"
+                  data-wishlist-convert
+                  @click="openConvertSheet(item)"
+                >
+                  <Icon name="lib" :size="14" />转为馆藏
+                </button>
+                <button
+                  v-if="!item.converted_edition_id"
                   type="button"
                   class="btn btn--outline btn--sm"
                   :disabled="busyWish !== null"
@@ -1257,14 +1344,26 @@ onMounted(() => {
                 <template v-if="item.purchased_at"> · {{ formatDateTime(item.purchased_at) }}</template>
               </span>
             </div>
-            <div v-if="item.status === 'purchased'" class="wish-card__purchased-actions">
-              <RouterLink to="/scan" class="btn btn--outline btn--sm">
+            <div v-if="item.converted_edition_id" class="wish-card__converted" data-wishlist-converted>
+              <span class="wish-card__converted-label">
+                <Icon name="checkCircle" :size="15" />已转馆藏
+                <template v-if="item.converted_by_name"> · {{ item.converted_by_name }}</template>
+                <template v-if="item.converted_at"> · {{ formatDateTime(item.converted_at) }}</template>
+              </span>
+              <RouterLink :to="`/books/${item.converted_edition_id}`" class="btn btn--outline btn--sm" data-wishlist-converted-link>
+                <Icon name="lib" :size="14" />查看馆藏
+              </RouterLink>
+            </div>
+            <div v-else-if="item.status === 'purchased'" class="wish-card__purchased-actions">
+              <button type="button" class="btn btn--primary btn--sm" data-wishlist-convert-secondary @click="openConvertSheet(item)">
+                <Icon name="lib" :size="14" />转为馆藏
+              </button>
+              <RouterLink to="/scan" class="btn btn--ghost btn--sm">
                 <Icon name="scan" :size="14" />去扫码入库
               </RouterLink>
-              <RouterLink to="/" class="btn btn--ghost btn--sm">
-                <Icon name="plus" :size="14" />无 ISBN 手动入库
-              </RouterLink>
-              <span class="form-hint">入库后不会自动从清单移除，可手动删除。</span>
+              <span class="form-hint">
+                点「转为馆藏」可按 ISBN 关联已有书目或新建书目，并选择架位追加复本；也可先去扫码/手动入库。转馆藏不会自动删除清单项。
+              </span>
             </div>
           </article>
         </div>
@@ -1442,6 +1541,94 @@ onMounted(() => {
         <button type="button" class="btn btn--primary" :disabled="wishSaving" data-wish-save @click="submitWish">
           <span v-if="wishSaving" class="spinner spinner--sm" aria-hidden="true" />加入想买清单
         </button>
+      </template>
+    </BaseSheet>
+
+    <!-- 已购转馆藏 -->
+    <BaseSheet
+      :open="convertOpen"
+      title="已购转馆藏"
+      :subtitle="convertTarget ? `《${convertTarget.title}》` : ''"
+      size="md"
+      :dismissible="!convertSaving"
+      :close-on-overlay="!convertSaving"
+      @close="onConvertClose"
+    >
+      <div v-if="convertResult" class="convert-result" data-convert-result>
+        <div class="notice notice--green">
+          <Icon name="checkCircle" :size="18" class="notice__icon" />
+          <div class="notice__body">
+            <template v-if="convertResult.duplicate">该想买条目此前已转为馆藏，未重复创建。</template>
+            <template v-else-if="convertResult.linked_existing">
+              已关联馆藏中同 ISBN 的书目《{{ convertResult.edition.title }}》
+              <template v-if="convertResult.copy">，并在架位 <b>{{ convertResult.copy.shelf_level_code }}</b> 追加一册复本。</template>
+              <template v-else>；未选择架位，因此未新增复本。</template>
+            </template>
+            <template v-else>
+              已新建书目《{{ convertResult.edition.title }}》
+              <template v-if="convertResult.copy">，并在架位 <b>{{ convertResult.copy.shelf_level_code }}</b> 入库一册。</template>
+              <template v-else>，暂不入架（保存为未收藏书目）。</template>
+              <template v-if="convertResult.edition.isbn13"> ISBN {{ convertResult.edition.isbn13 }} 已写入</template>；
+              系统未自动调用 AI，可到详情页按需“重新获取资料”。
+            </template>
+          </div>
+        </div>
+        <div class="convert-result__actions">
+          <RouterLink :to="`/books/${convertResult.edition.id}`" class="btn btn--primary btn--sm" data-convert-view>
+            <Icon name="lib" :size="14" />查看馆藏书目
+          </RouterLink>
+          <RouterLink to="/shelves" class="btn btn--outline btn--sm">
+            <Icon name="case" :size="14" />去书架查看
+          </RouterLink>
+        </div>
+      </div>
+      <template v-else>
+        <div class="notice notice--mist" style="margin-bottom: 10px">
+          <Icon name="info" :size="16" class="notice__icon" />
+          <div class="notice__body">
+            转换规则：有合法 ISBN 且馆藏已有同 ISBN 书目 → 关联已有书目（选择架位时追加一册复本，不新建重复书目）；
+            否则按想买条目的书名/作者/出版社/ISBN 新建书目（不自动调用 AI 查询）。
+            转换后可随时在书目详情补充资料或重新获取资料；想买条目会保留并标记“已转馆藏”。
+          </div>
+        </div>
+        <div v-if="convertLoading" class="loading-block"><span class="spinner" aria-hidden="true" />正在读取架位…</div>
+        <template v-else>
+          <label class="form-field">
+            <span class="form-label">入藏架位</span>
+            <select v-model="convertShelf" class="form-select" data-convert-shelf :disabled="convertSaving">
+              <option value="">暂不入架（保存为未收藏书目）</option>
+              <option v-for="level in convertLevels" :key="level.code" :value="level.code">{{ level.label }}</option>
+            </select>
+            <span class="form-hint">
+              默认选第一个架层；可改为任意层，或“暂不入架”。新建/追加的复本会排在所选层最右侧。
+            </span>
+          </label>
+          <p v-if="convertTarget?.isbn13" class="form-hint" style="margin-top: 8px">
+            该条目 ISBN：<span class="mono">{{ convertTarget.isbn13 }}</span>（若校验通过且馆藏已有同 ISBN 书目，将优先关联已有书目）。
+          </p>
+          <p v-else class="form-hint" style="margin-top: 8px">该条目没有 ISBN：将按当前书名/作者/出版社新建手动书目。</p>
+          <div v-if="convertError" class="form-error" role="alert" data-convert-error style="margin-top: 8px">
+            <Icon name="alert" :size="15" class="form-error__icon" /><span>{{ convertError }}</span>
+          </div>
+        </template>
+      </template>
+      <template #footer>
+        <template v-if="convertResult">
+          <button type="button" class="btn btn--outline" @click="onConvertClose">关闭</button>
+        </template>
+        <template v-else>
+          <button type="button" class="btn btn--outline" :disabled="convertSaving" @click="onConvertClose">取消</button>
+          <button
+            type="button"
+            class="btn btn--primary"
+            :disabled="convertSaving || convertLoading"
+            data-convert-confirm
+            @click="confirmConvert"
+          >
+            <span v-if="convertSaving" class="spinner spinner--sm" aria-hidden="true" />
+            <Icon v-else name="lib" :size="15" />确认转为馆藏
+          </button>
+        </template>
       </template>
     </BaseSheet>
 
@@ -2455,6 +2642,41 @@ onMounted(() => {
 .wish-card__purchased-actions .form-hint {
   flex-basis: 100%;
   margin: 0;
+}
+
+.wish-card__converted {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--color-green-soft, #e4f2e9);
+}
+
+.wish-card__converted-label {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-green, #12694d);
+}
+
+.convert-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.convert-result__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
 }
 
 .discover-foot {

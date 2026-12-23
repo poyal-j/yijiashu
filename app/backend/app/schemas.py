@@ -270,5 +270,11 @@ class WishlistUpdateRequest(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
 
 
+class WishlistConvertRequest(BaseModel):
+    """已购想买条目转馆藏：可选目标架层；留空=暂不入架（未收藏）。"""
+
+    shelf_level_code: str | None = Field(default=None, max_length=8)
+
+
 class KeyCandidateDecisionRequest(BaseModel):
     decision: Literal["key", "dismiss"]

@@ -129,6 +129,7 @@ export interface ShelfLevel {
   code: string
   level_no: number
   book_count: number
+  photo_url?: string | null
 }
 
 export interface Shelf {
@@ -162,6 +163,8 @@ export interface ShelfLevelDetail {
   level_no: number
   label: string
   book_count: number
+  /** V1.1 层位实拍照片 URL（需登录；无照片为 null） */
+  photo_url: string | null
   books: ShelfBook[]
 }
 
@@ -1260,10 +1263,29 @@ export interface WishlistItem {
   purchased_at: string | null
   purchased_by: number | null
   purchased_by_name: string | null
+  /** V1.1 已购转馆藏：转换后关联的书目；为空表示尚未转换 */
+  converted_edition_id: number | null
+  converted_at: string | null
+  converted_by: number | null
+  converted_by_name: string | null
   created_by: number | null
   created_by_name: string | null
   created_at: string
   updated_at: string
+}
+
+export interface WishlistConvertResponse {
+  item: WishlistItem
+  edition: DiscoverEditionBrief
+  created: boolean
+  linked_existing: boolean
+  duplicate: boolean
+  copy: {
+    id: number
+    shelf_level_code: string | null
+    shelf_order: number | null
+    status: string
+  } | null
 }
 
 export interface WishlistListResponse {

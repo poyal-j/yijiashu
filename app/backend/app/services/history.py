@@ -54,6 +54,8 @@ ACTION_LABELS: dict[str, str] = {
     "shelf.delete": "删除书架",
     "level.create": "新增架层",
     "level.delete": "删除架层",
+    "level.photo.upload": "上传层位照片",
+    "level.photo.delete": "移除层位照片",
     # 电子书
     "ebook.upload": "上传电子书",
     "ebook.delete": "删除电子书",
@@ -69,6 +71,7 @@ ACTION_LABELS: dict[str, str] = {
     "discover.wishlist.add": "加入想买清单",
     "discover.wishlist.update": "更新想买清单",
     "discover.wishlist.delete": "移除想买清单",
+    "discover.wishlist.convert": "想买转馆藏",
     "discover.key_candidate.decide": "处理重点候选",
     "discover.report.notify": "自动月报失败邮件通知",
     # 其他
@@ -111,6 +114,7 @@ _CATEGORY_EXACT: dict[str, list[str]] = {
         "discover.wishlist.add",
         "discover.wishlist.update",
         "discover.wishlist.delete",
+        "discover.wishlist.convert",
         "discover.key_candidate.decide",
         "discover.report.notify",
     ],

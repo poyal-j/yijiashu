@@ -40,6 +40,7 @@ from ..constants import (
     RESEARCH_REPORT_SUCCEEDED,
     RESEARCH_TRIGGER_AUTO,
     RESEARCH_TRIGGER_MANUAL,
+    COPY_ON_SHELF,
     RESEARCH_TYPE_LABELS,
     RESEARCH_TYPE_ORDER,
     WISHLIST_PURCHASED,
@@ -49,11 +50,13 @@ from ..db import SessionLocal, utcnow
 from ..errors import AppError, bad_request, conflict, not_found
 from ..models import (
     AiUsage,
+    Copy,
     Edition,
     KeyCandidate,
     Recommendation,
     RecommendationFeedback,
     ResearchReport,
+    ShelfLevel,
     User,
     WishlistItem,
 )
@@ -62,8 +65,8 @@ from .audit import record_audit
 from .budget import get_ai_settings, get_budget_summary
 from .deepseek import DeepSeekClient, DeepSeekError
 from .pricing import price_model_usage
-from .rules import get_authors
-from .serializers import _category_names, _cover_url, _tag_names, book_list_item
+from .rules import compute_missing_fields, get_authors
+from .serializers import _category_names, _cover_url, _tag_names, book_list_item, copy_dict
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 PROMPT_VERSION = "monthly_research_v1"
@@ -311,6 +314,10 @@ def _wishlist_item_payload(item: WishlistItem, *, names: dict[int, str]) -> dict
         "purchased_at": item.purchased_at,
         "purchased_by": item.purchased_by,
         "purchased_by_name": names.get(item.purchased_by) if item.purchased_by else None,
+        "converted_edition_id": item.converted_edition_id,
+        "converted_at": item.converted_at,
+        "converted_by": item.converted_by,
+        "converted_by_name": names.get(item.converted_by) if item.converted_by else None,
         "created_by": item.created_by,
         "created_by_name": names.get(item.created_by) if item.created_by else None,
         "created_at": item.created_at,
@@ -321,6 +328,7 @@ def _wishlist_item_payload(item: WishlistItem, *, names: dict[int, str]) -> dict
 def _user_names(db: Session, rows: list[Any]) -> dict[int, str]:
     ids = {r.created_by for r in rows if getattr(r, "created_by", None)}
     ids |= {r.purchased_by for r in rows if getattr(r, "purchased_by", None)}
+    ids |= {r.converted_by for r in rows if getattr(r, "converted_by", None)}
     if not ids:
         return {}
     users = db.scalars(select(User).where(User.id.in_(ids))).all()
@@ -585,6 +593,170 @@ def wishlist_delete(db: Session, user: User, item_id: int, *, request_id: str | 
     db.delete(item)
     db.commit()
     return {"deleted": True, "id": item_id}
+
+
+def _wishlist_add_copy(db: Session, user: User, edition: Edition, item: WishlistItem, level_code: str) -> Copy:
+    """为已购想买条目在指定架层追加一册（幂等：同一 wishlist 条目复用同一 client_uuid 的复本）。"""
+    client_uuid = f"wishlist-{item.id}"
+    existing = db.scalar(select(Copy).where(Copy.client_uuid == client_uuid))
+    if existing is not None and existing.edition_id == edition.id:
+        return existing
+    max_order = db.scalar(
+        select(func.max(Copy.shelf_order)).where(
+            Copy.shelf_level_code == level_code, Copy.status == COPY_ON_SHELF
+        )
+    )
+    copy = Copy(
+        edition_id=edition.id,
+        status=COPY_ON_SHELF,
+        shelf_level_code=level_code,
+        shelf_order=int(max_order or 0) + 1,
+        acquired_at=utcnow(),
+        created_by=user.id,
+        client_uuid=client_uuid or f"wishlist-{item.id}-{edition.id}",
+    )
+    db.add(copy)
+    db.flush()
+    return copy
+
+
+def wishlist_convert(
+    db: Session, user: User, item_id: int, payload: dict, *, request_id: str | None = None
+) -> dict:
+    """已购想买条目转馆藏（幂等）。
+
+    - 必须已标记「已购买」；可指定目标架层（在架），或留空=暂不入架（未收藏）；
+    - 有合法 ISBN 且馆藏已有同 ISBN 书目：关联已有书目；选择架层时追加一册复本（不新建重复书目）；
+    - 无可匹配书目：创建新书目（标题/作者/出版社/ISBN 来自想买条目；不自动调用 AI 查询，可在详情页按需重新获取资料）；
+    - 转换成功后在想买条目上记录 converted_edition_id；重复调用直接返回已有书目，不会重复建书/加复本；
+    - 转换不会删除想买条目、不自动改已购状态；清单中显示“已转馆藏”与查看入口。
+    """
+    from .editions import create_manual_edition
+
+    item = db.get(WishlistItem, item_id)
+    if item is None:
+        raise not_found("想买条目不存在")
+    if item.status != WISHLIST_PURCHASED:
+        raise bad_request(
+            "WISHLIST_NOT_PURCHASED",
+            "请先把想买条目标记为「已购买」，再转为馆藏",
+            {"field": "status", "current_status": item.status},
+        )
+    level_code = (payload.get("shelf_level_code") or "").strip().upper() or None
+    if level_code:
+        level = db.scalar(select(ShelfLevel).where(ShelfLevel.code == level_code))
+        if level is None:
+            raise bad_request("VALIDATION_ERROR", f"架位 {level_code} 不存在", {"field": "shelf_level_code"})
+
+    if item.converted_edition_id:
+        existing = db.get(Edition, item.converted_edition_id)
+        if existing is not None and existing.deleted_at is None:
+            return {
+                "item": _wishlist_item_payload(item, names=_user_names(db, [item])),
+                "edition": _edition_brief(existing),
+                "created": False,
+                "linked_existing": True,
+                "duplicate": True,
+                "copy": None,
+            }
+        # 已关联书目被删除：允许重新转换
+        item.converted_edition_id = None
+        item.converted_at = None
+        item.converted_by = None
+
+    isbn13 = _valid_isbn13(item.isbn13) if item.isbn13 else None
+    existing_edition: Edition | None = None
+    if isbn13:
+        existing_edition = db.scalar(
+            select(Edition)
+            .where(Edition.isbn13 == isbn13, Edition.deleted_at.is_(None))
+            .order_by(Edition.id)
+            .limit(1)
+        )
+
+    created = False
+    linked_existing = False
+    copy: Copy | None = None
+    if existing_edition is not None:
+        edition = existing_edition
+        linked_existing = True
+        if level_code:
+            copy = _wishlist_add_copy(db, user, edition, item, level_code)
+    else:
+        authors = _clean_authors(item.authors_json)
+        manual_payload: dict = {
+            "title": item.title,
+            "authors": [{"name": name, "role": None} for name in authors],
+            "publisher": item.publisher,
+            "shelf_level_code": level_code,
+            "client_uuid": f"wishlist-{item.id}",
+            "language": "zh-CN",
+        }
+        res = create_manual_edition(db, user, manual_payload, request_id=request_id)
+        edition = db.get(Edition, res["edition"]["id"])
+        assert edition is not None
+        created = not bool(res.get("duplicate"))
+        if res.get("copy"):
+            copy_row = db.get(Copy, res["copy"]["id"])
+            copy = copy_row
+        if isbn13:
+            edition.isbn13 = isbn13
+            edition.raw_isbn = isbn13
+            edition.isbn10 = None
+            manual = list(edition.manual_fields_json or [])
+            if "isbn13" not in manual:
+                manual.append("isbn13")
+            edition.manual_fields_json = sorted(set(manual))
+            if item.source_url:
+                sources = list(edition.sources_json or [])
+                if not any(isinstance(src, dict) and src.get("url") == item.source_url for src in sources):
+                    sources.append(
+                        {
+                            "type": "wishlist",
+                            "url": item.source_url,
+                            "title": "想买清单来源",
+                            "retrieved_at": utcnow().isoformat(),
+                        }
+                    )
+                    edition.sources_json = sources
+            edition.missing_fields_json = compute_missing_fields(edition)
+            edition.version = int(edition.version or 1) + 1
+            edition.updated_at = utcnow()
+            db.flush()
+
+    before = {"converted_edition_id": None, "converted_at": None, "status": item.status}
+    item.converted_edition_id = edition.id
+    item.converted_at = utcnow()
+    item.converted_by = user.id
+    item.updated_at = utcnow()
+    db.flush()
+    record_audit(
+        db,
+        user.id,
+        "discover.wishlist.convert",
+        "wishlist",
+        item.id,
+        before=before,
+        after={
+            "converted_edition_id": edition.id,
+            "created_edition": created,
+            "linked_existing": linked_existing,
+            "isbn13": isbn13,
+            "shelf_level_code": level_code,
+            "copy_id": copy.id if copy is not None else None,
+            "note": "不自动调用 AI 查询；可在书目详情按需重新获取资料",
+        },
+        request_id=request_id,
+    )
+    db.commit()
+    return {
+        "item": _wishlist_item_payload(item, names=_user_names(db, [item])),
+        "edition": _edition_brief(edition),
+        "created": created,
+        "linked_existing": linked_existing,
+        "duplicate": False,
+        "copy": copy_dict(copy) if copy is not None else None,
+    }
 
 
 # ---------------------------------------------------------------------------

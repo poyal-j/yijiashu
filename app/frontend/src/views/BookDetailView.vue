@@ -9,6 +9,7 @@ import DeleteBookSheet from '../components/DeleteBookSheet.vue'
 import EbookPanel from '../components/EbookPanel.vue'
 import HistoryTimeline from '../components/HistoryTimeline.vue'
 import Icon from '../components/Icon.vue'
+import LevelPhotoPanel from '../components/LevelPhotoPanel.vue'
 import PageHeader from '../components/PageHeader.vue'
 import RolePicker from '../components/RolePicker.vue'
 import SpineRow from '../components/SpineRow.vue'
@@ -478,6 +479,10 @@ async function openShelf(code?: string): Promise<void> {
 
 function retryShelf(): void {
   void openShelf(shelfCode.value)
+}
+
+function onShelfPhotoUpdated(url: string | null): void {
+  if (shelfDetail.value) shelfDetail.value.photo_url = url
 }
 
 function goScanFromShelf(): void {
@@ -1859,6 +1864,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template v-else-if="shelfDetail">
+        <LevelPhotoPanel
+          :level-code="shelfDetail.code"
+          :photo-url="shelfDetail.photo_url"
+          @updated="onShelfPhotoUpdated"
+        />
         <SpineRow
           :count="shelfDetail.book_count"
           :seed="shelfDetail.code"
