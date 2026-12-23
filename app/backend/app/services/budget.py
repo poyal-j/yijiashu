@@ -37,12 +37,38 @@ DEFAULT_LOOKUP_MODES = [
 ]
 
 
+def _clean_research_focuses(raw: object) -> list[str]:
+    """关注方向：去空白/去重/限长，最多 12 条；支持“方向:权重”或纯方向文本。"""
+    if isinstance(raw, str):
+        raw_items = raw.replace("，", "\n").replace(",", "\n").splitlines()
+    elif isinstance(raw, (list, tuple)):
+        raw_items = [str(item) for item in raw]
+    else:
+        return []
+    result: list[str] = []
+    for item in raw_items:
+        text = " ".join(item.split()).strip()
+        if not text:
+            continue
+        text = text[:60]
+        if text not in result:
+            result.append(text)
+        if len(result) >= 12:
+            break
+    return result
+
+
 def _default_ai_settings() -> dict:
     s = get_settings()
     return {
         "monthly_budget_cny": float(s.default_monthly_budget_cny),
         "first_build_budget_cny": float(s.default_first_build_budget_cny),
         "lookup_mode": s.lookup_mode if s.lookup_mode in {"search_api", "web_tools"} else "search_api",
+        # V1.1 月度调研：默认每月 1 日 02:00（北京时间）自动生成；关注方向为空时由馆藏重点推导
+        "research_enabled": True,
+        "research_day": 1,
+        "research_hour": 2,
+        "research_focuses": [],
     }
 
 
@@ -50,13 +76,31 @@ def get_ai_settings(db: Session) -> dict:
     row = db.get(Setting, SETTINGS_KEY)
     base = _default_ai_settings()
     if row and isinstance(row.value_json, dict):
-        for k in ("monthly_budget_cny", "first_build_budget_cny", "lookup_mode"):
+        for k in (
+            "monthly_budget_cny",
+            "first_build_budget_cny",
+            "lookup_mode",
+            "research_enabled",
+            "research_day",
+            "research_hour",
+            "research_focuses",
+        ):
             if k in row.value_json and row.value_json[k] is not None:
                 base[k] = row.value_json[k]
     base["monthly_budget_cny"] = float(base["monthly_budget_cny"])
     base["first_build_budget_cny"] = float(base["first_build_budget_cny"])
     if base["lookup_mode"] not in {"search_api", "web_tools"}:
         base["lookup_mode"] = "search_api"
+    base["research_enabled"] = bool(base["research_enabled"])
+    try:
+        base["research_day"] = max(1, min(int(base["research_day"]), 28))
+    except (TypeError, ValueError):
+        base["research_day"] = 1
+    try:
+        base["research_hour"] = max(0, min(int(base["research_hour"]), 23))
+    except (TypeError, ValueError):
+        base["research_hour"] = 2
+    base["research_focuses"] = _clean_research_focuses(base["research_focuses"])
     return base
 
 
@@ -66,6 +110,20 @@ def save_ai_settings(db: Session, patch: dict, actor_id: int | None = None) -> d
     for k in ("monthly_budget_cny", "first_build_budget_cny", "lookup_mode"):
         if k in patch and patch[k] is not None:
             current[k] = patch[k]
+    if "research_enabled" in patch and patch["research_enabled"] is not None:
+        current["research_enabled"] = bool(patch["research_enabled"])
+    if "research_day" in patch and patch["research_day"] is not None:
+        try:
+            current["research_day"] = max(1, min(int(patch["research_day"]), 28))
+        except (TypeError, ValueError):
+            pass
+    if "research_hour" in patch and patch["research_hour"] is not None:
+        try:
+            current["research_hour"] = max(0, min(int(patch["research_hour"]), 23))
+        except (TypeError, ValueError):
+            pass
+    if "research_focuses" in patch and patch["research_focuses"] is not None:
+        current["research_focuses"] = _clean_research_focuses(patch["research_focuses"])
     if row is None:
         row = Setting(key=SETTINGS_KEY, value_json=current, updated_by=actor_id)
         db.add(row)
@@ -266,6 +324,11 @@ def ai_settings_payload(db: Session) -> dict:
         "first_build_spent_cny": summary["first_build_spent_cny"],
         "monthly_calls": summary["monthly_calls"],
         "first_build_calls": summary["first_build_calls"],
+        # V1.1 月度调研自动生成设置
+        "research_enabled": ai["research_enabled"],
+        "research_day": ai["research_day"],
+        "research_hour": ai["research_hour"],
+        "research_focuses": ai["research_focuses"],
         "total_spent_cny": round(float(total_spent), 6),
         "total_calls": int(total_calls),
         "budget_paused": summary["budget_paused"],

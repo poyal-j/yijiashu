@@ -226,8 +226,46 @@ class AISettingsPatch(BaseModel):
     monthly_budget_cny: float | None = Field(default=None, ge=0, le=100000)
     first_build_budget_cny: float | None = Field(default=None, ge=0, le=100000)
     lookup_mode: Literal["search_api", "web_tools"] | None = None
+    # V1.1 月度调研自动生成设置（北京时间）
+    research_enabled: bool | None = None
+    research_day: int | None = Field(default=None, ge=1, le=28)
+    research_hour: int | None = Field(default=None, ge=0, le=23)
+    research_focuses: list[str] | None = Field(default=None, max_length=12)
     # 图书管理工具独立 DeepSeek API Key：
     # - 省略或 null：不修改当前配置；
     # - 非空字符串：保存为界面配置（优先级高于专用环境变量）；
     # - 空字符串：清除界面配置，回退到 YIJIASHU_DEEPSEEK_API_KEY（如也未设置则为未配置）。
     api_key: str | None = Field(default=None, max_length=512, description="图书工具独立 DeepSeek API Key（仅服务端保存，接口只返回脱敏）")
+
+
+# ===========================================================================
+# V1.1 发现 / 月度调研 / 想买清单 / 重点候选
+# ===========================================================================
+
+
+class ResearchReportGenerateRequest(BaseModel):
+    """手动生成月报。confirm=true 表示已知晓会产生 AI 费用（使用月度预算）。"""
+
+    confirm: bool = False
+
+
+class RecommendationFeedbackRequest(BaseModel):
+    decision: Literal["want", "ignore"]
+
+
+class WishlistCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    authors: list[str] = Field(default_factory=list, max_length=12)
+    publisher: str | None = Field(default=None, max_length=200)
+    isbn13: str | None = Field(default=None, max_length=32)
+    source_url: str | None = Field(default=None, max_length=500)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class WishlistUpdateRequest(BaseModel):
+    status: Literal["wanted", "purchased"] | None = None
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class KeyCandidateDecisionRequest(BaseModel):
+    decision: Literal["key", "dismiss"]

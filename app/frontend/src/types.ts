@@ -828,6 +828,11 @@ export interface AiSettings {
   peak_pricing: boolean
   pricing: AiPricing
   recent_usage: AiUsage[]
+  /** V1.1 月度调研自动生成设置（北京时间） */
+  research_enabled: boolean
+  research_day: number
+  research_hour: number
+  research_focuses: string[]
 }
 
 export interface AiSettingsPatch {
@@ -836,6 +841,10 @@ export interface AiSettingsPatch {
   lookup_mode?: string
   /** 独立 DeepSeek API Key：非空=保存；空字符串=清除；省略=不修改 */
   api_key?: string
+  research_enabled?: boolean
+  research_day?: number
+  research_hour?: number
+  research_focuses?: string[]
 }
 
 /* ------------------------------ 书架 / 层管理（V1.0 补齐） ------------------------------ */
@@ -1103,4 +1112,163 @@ export interface CoverBook {
   cover_url?: string | null
   isbn13?: string | null
   category_l1?: string | null
+}
+
+/* ------------------------------ V1.1 发现 / 月度调研 / 想买清单 ------------------------------ */
+
+export interface AiResearchSettings {
+  research_enabled: boolean
+  research_day: number
+  research_hour: number
+  research_focuses: string[]
+}
+
+export interface ResearchReportSummary {
+  id: number
+  period: string
+  trigger: 'manual' | 'auto' | string
+  trigger_label: string
+  is_official: boolean
+  status: 'running' | 'succeeded' | 'empty' | 'failed' | string
+  status_label: string
+  summary: string | null
+  model: string | null
+  prompt_version: string | null
+  cost_estimate: number
+  error: string | null
+  counts: {
+    items?: number
+    by_type?: Record<string, number>
+    key_candidates?: number
+    dropped?: Record<string, number>
+    window_start?: string
+    window_end?: string
+  }
+  created_by: number | null
+  created_by_name: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  window_start: string | null
+  window_end: string | null
+}
+
+export interface DiscoverEditionBrief {
+  id: number
+  isbn13: string | null
+  title: string
+  authors: string[]
+  author_text: string
+  edition_statement: string | null
+  cover_url: string | null
+  key_flag: boolean
+}
+
+export interface DiscoverRecommendation {
+  id: number
+  report_id: number
+  type: string
+  type_label: string
+  title: string
+  authors: string[]
+  publisher: string | null
+  publish_date: string | null
+  edition: string | null
+  isbn13: string | null
+  source_urls: string[]
+  source_hosts: string[]
+  reason: string
+  priority: number
+  related_editions: DiscoverEditionBrief[]
+  status: 'active' | 'wanted' | 'ignored' | string
+  feedback: 'want' | 'ignore' | null
+  wishlist_item_id: number | null
+  wishlist_status: string | null
+  created_at: string
+}
+
+export interface DiscoverKeyCandidate {
+  id: number
+  report_id: number
+  edition_id: number
+  reason: string
+  source_urls: string[]
+  status: 'pending' | 'keyed' | 'dismissed' | string
+  status_label: string
+  decided_by: number | null
+  decided_at: string | null
+  created_at: string
+  edition: BookListItem | null
+}
+
+export interface ResearchReportDetail {
+  report: ResearchReportSummary
+  recommendations: DiscoverRecommendation[]
+  key_candidates: DiscoverKeyCandidate[]
+}
+
+export interface DiscoverMonthly {
+  monthly_budget_cny: number
+  monthly_spent_cny: number
+  monthly_calls: number
+  budget_paused: boolean
+  research_enabled: boolean
+  research_day: number
+  research_hour: number
+  research_focuses: string[]
+}
+
+export interface DiscoverOverview {
+  reports: ResearchReportSummary[]
+  report: ResearchReportDetail | null
+  monthly: DiscoverMonthly
+  wishlist_counts: Record<string, number>
+  pending_key_candidates: number
+}
+
+export interface WishlistItem {
+  id: number
+  source: 'monthly' | 'manual' | string
+  source_label: string
+  recommendation_id: number | null
+  title: string
+  authors: string[]
+  publisher: string | null
+  isbn13: string | null
+  source_url: string | null
+  note: string | null
+  status: 'wanted' | 'purchased' | string
+  status_label: string
+  purchased_at: string | null
+  purchased_by: number | null
+  purchased_by_name: string | null
+  created_by: number | null
+  created_by_name: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface WishlistListResponse {
+  items: WishlistItem[]
+  counts: Record<string, number>
+}
+
+export interface WishlistCreatePayload {
+  title: string
+  authors?: string[]
+  publisher?: string
+  isbn13?: string
+  source_url?: string
+  note?: string
+}
+
+export interface WishlistUpdatePayload {
+  status?: 'wanted' | 'purchased'
+  note?: string | null
+}
+
+export interface KeyCandidateListResponse {
+  items: DiscoverKeyCandidate[]
+  counts: Record<string, number>
+  pending_count: number
 }

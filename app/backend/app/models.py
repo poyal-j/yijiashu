@@ -490,3 +490,123 @@ class Setting(Base):
     value_json: Mapped[Any] = mapped_column(JSON, nullable=False, default=dict)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+# ===========================================================================
+# V1.1 发现 / 月度调研 / 想买清单 / 重点候选
+# ===========================================================================
+
+
+class ResearchReport(Base):
+    """一次月度调研报告（自动 official 每月仅一条；手动运行单独成条）。"""
+
+    __tablename__ = "research_reports"
+    __table_args__ = (
+        Index("ix_research_reports_period_trigger", "period", "trigger"),
+        Index("uq_research_reports_official_period", "period", unique=True, sqlite_where=text("is_official = 1")),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    period: Mapped[str] = mapped_column(String(7), nullable=False, index=True)  # YYYY-MM（北京时间）
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")  # manual / auto
+    is_official: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running", index=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    window_start: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    window_end: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    counts_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    cost_estimate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default=text("0"))
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
+class Recommendation(Base):
+    """月报中的一条候选推荐；来源 URL 必须非空，不自动改变馆藏或重点标记。"""
+
+    __tablename__ = "recommendations"
+    __table_args__ = (
+        UniqueConstraint("report_id", "fingerprint", name="uq_recommendations_report_fingerprint"),
+        Index("ix_recommendations_fingerprint", "fingerprint"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("research_reports.id", ondelete="CASCADE"), nullable=False, index=True)
+    type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    fingerprint: Mapped[str] = mapped_column(String(80), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    authors_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    publisher: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    publish_date: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    edition: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    isbn13: Mapped[str | None] = mapped_column(String(13), nullable=True, index=True)
+    source_urls_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    related_edition_ids_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=2)  # 1 高 / 2 中 / 3 普通
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)  # active / wanted / ignored
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+
+class RecommendationFeedback(Base):
+    """用户对推荐的动作（想买 / 忽略）；每个推荐仅一条，可改判。"""
+
+    __tablename__ = "recommendation_feedback"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    recommendation_id: Mapped[int] = mapped_column(
+        ForeignKey("recommendations.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)  # want / ignore
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class WishlistItem(Base):
+    """想买清单：来自月报推荐或手动添加；已购买后可保留作为记录。"""
+
+    __tablename__ = "wishlist_items"
+    __table_args__ = (Index("ix_wishlist_status_created", "status", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")  # monthly / manual
+    recommendation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("recommendations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    authors_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    publisher: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    isbn13: Mapped[str | None] = mapped_column(String(13), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="wanted", index=True)  # wanted / purchased
+    purchased_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    purchased_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class KeyCandidate(Base):
+    """AI 推荐的重点候选：仅候选，不自动改变 edition.key_flag；由人决定是否设为重点。"""
+
+    __tablename__ = "key_candidates"
+    __table_args__ = (
+        UniqueConstraint("report_id", "edition_id", name="uq_key_candidates_report_edition"),
+        Index("ix_key_candidates_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_id: Mapped[int] = mapped_column(ForeignKey("research_reports.id", ondelete="CASCADE"), nullable=False, index=True)
+    edition_id: Mapped[int] = mapped_column(ForeignKey("editions.id", ondelete="CASCADE"), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    source_urls_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending / keyed / dismissed
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)

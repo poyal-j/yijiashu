@@ -209,6 +209,10 @@ const aiForm = reactive({
   monthly: '',
   lookupMode: '',
   apiKey: '',
+  researchEnabled: true,
+  researchDay: '1',
+  researchHour: '2',
+  researchFocuses: '',
 })
 
 const aiLookupOptions = computed(() => {
@@ -225,6 +229,11 @@ function initAiForm(data: AiSettings): void {
   aiForm.lookupMode = data.lookup_mode ?? ''
   // 已保存的 Key 永不回填；输入框只用于提交新的 Key
   aiForm.apiKey = ''
+  // V1.1 月度调研自动生成设置
+  aiForm.researchEnabled = data.research_enabled !== false
+  aiForm.researchDay = String(data.research_day ?? 1)
+  aiForm.researchHour = String(data.research_hour ?? 2)
+  aiForm.researchFocuses = (data.research_focuses ?? []).join('\n')
 }
 
 async function loadAi(): Promise<void> {
@@ -284,6 +293,36 @@ async function saveAi(): Promise<void> {
   if (roundedFirst !== current.first_build_budget_cny) payload.first_build_budget_cny = roundedFirst
   if (roundedMonthly !== current.monthly_budget_cny) payload.monthly_budget_cny = roundedMonthly
   if (aiForm.lookupMode && aiForm.lookupMode !== current.lookup_mode) payload.lookup_mode = aiForm.lookupMode
+  // V1.1 月度调研设置
+  const researchDay = Number(aiForm.researchDay)
+  const researchHour = Number(aiForm.researchHour)
+  if (!Number.isInteger(researchDay) || researchDay < 1 || researchDay > 28) {
+    aiSaveError.value = '自动月报日期需为 1–28 的整数'
+    return
+  }
+  if (!Number.isInteger(researchHour) || researchHour < 0 || researchHour > 23) {
+    aiSaveError.value = '自动月报时间需为 0–23 的整数'
+    return
+  }
+  const researchFocuses = aiForm.researchFocuses
+    .split(/[\n,，;；]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+    .filter((item, index, arr) => arr.indexOf(item) === index)
+  if (researchFocuses.length > 12) {
+    aiSaveError.value = '关注方向最多填写 12 条'
+    return
+  }
+  if (researchFocuses.some((item) => item.length > 60)) {
+    aiSaveError.value = '每条关注方向请控制在 60 字以内'
+    return
+  }
+  if (aiForm.researchEnabled !== current.research_enabled) payload.research_enabled = aiForm.researchEnabled
+  if (researchDay !== current.research_day) payload.research_day = researchDay
+  if (researchHour !== current.research_hour) payload.research_hour = researchHour
+  if (JSON.stringify(researchFocuses) !== JSON.stringify(current.research_focuses ?? [])) {
+    payload.research_focuses = researchFocuses
+  }
   const apiKey = aiForm.apiKey.trim()
   if (apiKey) {
     if (/\s/.test(apiKey)) {
@@ -653,11 +692,11 @@ onMounted(() => {
               <span class="switch-btn__thumb" />
             </button>
           </div>
-          <button type="button" class="setting-row" @click="openPlaceholder('monthly')">
+          <button type="button" class="setting-row" @click="router.push('/discover')">
             <span class="setting-row__icon"><Icon name="spark" :size="18" /></span>
             <span class="setting-row__text">
-              <span class="setting-row__label">新书月报</span>
-              <span class="setting-row__sub">每月 1 日自动生成</span>
+              <span class="setting-row__label">新书月报与想买清单</span>
+              <span class="setting-row__sub">发现页查看每月调研、AI 重点候选与想买清单</span>
             </span>
             <span class="tag tag--outline">V1.1</span>
             <Icon name="go" :size="15" class="setting-row__arrow" />
@@ -1061,6 +1100,69 @@ onMounted(() => {
             <Icon name="alert" :size="15" class="form-error__icon" />
             <span>{{ aiSaveError }}</span>
           </div>
+        </section>
+
+        <!-- V1.1 月度调研与自动月报 -->
+        <section class="ai-section" data-ai-research-section>
+          <div class="section-head" style="margin-top: 0">
+            <h3 class="section-title">月度调研与自动月报</h3>
+            <span class="tag tag--outline">V1.1</span>
+          </div>
+          <div class="notice notice--mist" style="margin-bottom: 10px">
+            <Icon name="spark" :size="16" class="notice__icon" />
+            <div class="notice__body">
+              每月调研会联网检索新版、作者新作、主题新书、丛书补全与正版电子版线索，并给出 AI 重点候选（只提案，<b>不会自动改星标</b>）。
+              生成内容会经过来源、去重与馆藏校验；无可靠结果时明确显示“无新增推荐”。自动月报使用月度预算。
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="form-field">
+              <span class="form-label">自动生成月报</span>
+              <button
+                type="button"
+                class="switch-btn"
+                role="switch"
+                :aria-checked="aiForm.researchEnabled"
+                aria-label="自动生成月报开关"
+                :class="{ 'is-on': aiForm.researchEnabled }"
+                :disabled="aiSaving"
+                data-ai-research-enabled
+                @click="aiForm.researchEnabled = !aiForm.researchEnabled"
+              >
+                <span class="switch-btn__thumb" />
+              </button>
+              <span class="form-hint">关闭后不会自动调用 AI；仍可在“发现”页手动生成。</span>
+            </div>
+            <label class="form-field">
+              <span class="form-label">每月日期</span>
+              <select v-model="aiForm.researchDay" class="form-select" :disabled="aiSaving || !aiForm.researchEnabled" data-ai-research-day>
+                <option v-for="day in 28" :key="day" :value="String(day)">{{ day }} 日</option>
+              </select>
+              <span class="form-hint">默认每月 1 日；仅支持 1–28 日。</span>
+            </label>
+            <label class="form-field">
+              <span class="form-label">生成时间（北京时间）</span>
+              <select v-model="aiForm.researchHour" class="form-select" :disabled="aiSaving || !aiForm.researchEnabled" data-ai-research-hour>
+                <option v-for="hour in 24" :key="hour - 1" :value="String(hour - 1)">{{ String(hour - 1).padStart(2, '0') }}:00</option>
+              </select>
+              <span class="form-hint">默认 02:00；仅在当天设定时间之后触发。</span>
+            </label>
+            <label class="form-field form-field--full">
+              <span class="form-label">关注方向（可选，每行一个，可带权重）</span>
+              <textarea
+                v-model="aiForm.researchFocuses"
+                class="form-textarea"
+                rows="3"
+                placeholder="如：医院管理:5&#10;医疗政策:3&#10;医疗信息化"
+                :disabled="aiSaving"
+                data-ai-research-focuses
+              />
+              <span class="form-hint">最多 12 条；留空则按馆藏重点图书、高频分类与标签自动推导。修改后保存，下个月报生效。</span>
+            </label>
+          </div>
+          <p class="form-hint" style="margin-top: 8px">
+            自动月报只在所选日期当天、设定时间之后触发；如果当天电脑/worker 未运行，不会在其他日期补跑（避免启动时意外产生费用），可在“发现”页手动生成。
+          </p>
         </section>
 
         <!-- 最近调用 -->

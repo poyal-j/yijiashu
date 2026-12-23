@@ -18,6 +18,8 @@ import type {
   CreateEditionVolumePayload,
   CreateEditionVolumeResponse,
   DeleteEditionResponse,
+  DiscoverKeyCandidate,
+  DiscoverOverview,
   EditionDetail,
   EditionListParams,
   EditionListResponse,
@@ -30,6 +32,7 @@ import type {
   ImportCommitResponse,
   ImportPreviewResponse,
   JobSummary,
+  KeyCandidateListResponse,
   ManualEditionCreatePayload,
   ManualEditionCreateResponse,
   MembersResponse,
@@ -43,6 +46,7 @@ import type {
   P0SamplePatchPayload,
   P0SamplePatchResponse,
   PublicMeta,
+  ResearchReportDetail,
   ScanCheckResult,
   ScanEntryPayload,
   ScanEntryResponse,
@@ -57,6 +61,10 @@ import type {
   StatsOverview,
   UndoScanResponse,
   User,
+  WishlistCreatePayload,
+  WishlistItem,
+  WishlistListResponse,
+  WishlistUpdatePayload,
 } from './types'
 
 const API_BASE = '/api'
@@ -739,6 +747,69 @@ export async function getAiSettings(): Promise<AiSettings> {
 
 export async function patchAiSettings(payload: AiSettingsPatch): Promise<AiSettings> {
   return request<AiSettings>('/settings/ai', { method: 'PATCH', body: payload })
+}
+
+/* ------------------------------ V1.1 发现 / 月报 / 想买 ------------------------------ */
+
+export async function getDiscoverOverview(): Promise<DiscoverOverview> {
+  return request<DiscoverOverview>('/discover')
+}
+
+export async function getResearchReport(reportId: number): Promise<ResearchReportDetail> {
+  return request<ResearchReportDetail>(`/discover/reports/${reportId}`)
+}
+
+/** 手动生成当月月报（同步；AI 可能耗时数十秒，使用月度预算）。 */
+export async function generateResearchReport(confirm: boolean): Promise<ResearchReportDetail> {
+  return request<ResearchReportDetail>('/discover/reports', {
+    method: 'POST',
+    body: { confirm },
+    timeoutMs: 300000,
+  })
+}
+
+export async function feedbackRecommendation(
+  recommendationId: number,
+  decision: 'want' | 'ignore',
+): Promise<{ report: ResearchReportDetail; wishlist_counts: Record<string, number> }> {
+  return request<{ report: ResearchReportDetail; wishlist_counts: Record<string, number> }>(
+    `/discover/recommendations/${recommendationId}/feedback`,
+    { method: 'POST', body: { decision } },
+  )
+}
+
+export async function getWishlist(): Promise<WishlistListResponse> {
+  return request<WishlistListResponse>('/discover/wishlist')
+}
+
+export async function createWishlistItem(payload: WishlistCreatePayload): Promise<{ item: WishlistItem; created: boolean }> {
+  return request<{ item: WishlistItem; created: boolean }>('/discover/wishlist', { method: 'POST', body: payload })
+}
+
+export async function updateWishlistItem(
+  itemId: number,
+  payload: WishlistUpdatePayload,
+): Promise<{ item: WishlistItem }> {
+  return request<{ item: WishlistItem }>(`/discover/wishlist/${itemId}`, { method: 'PATCH', body: payload })
+}
+
+export async function deleteWishlistItem(itemId: number): Promise<{ deleted: boolean; id: number }> {
+  return request<{ deleted: boolean; id: number }>(`/discover/wishlist/${itemId}`, { method: 'DELETE' })
+}
+
+export async function getKeyCandidates(status?: string): Promise<KeyCandidateListResponse> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : ''
+  return request<KeyCandidateListResponse>(`/discover/key-candidates${qs}`)
+}
+
+export async function decideKeyCandidate(
+  candidateId: number,
+  decision: 'key' | 'dismiss',
+): Promise<{ candidate: DiscoverKeyCandidate; edition: unknown; pending_count: number }> {
+  return request<{ candidate: DiscoverKeyCandidate; edition: unknown; pending_count: number }>(
+    `/discover/key-candidates/${candidateId}/decide`,
+    { method: 'POST', body: { decision } },
+  )
 }
 
 /* ------------------------------ 便捷类型导出 ------------------------------ */

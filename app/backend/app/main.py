@@ -18,6 +18,7 @@ from .api import (
     backups,
     copies,
     data_io,
+    discover,
     ebooks,
     editions,
     history,
@@ -203,6 +204,7 @@ app.include_router(copies.router, prefix="/api")
 app.include_router(history.router, prefix="/api")
 app.include_router(ebooks.router, prefix="/api")
 app.include_router(data_io.router, prefix="/api")
+app.include_router(discover.router, prefix="/api")
 app.include_router(backups.router, prefix="/api")
 # P0 验证结束后关闭 P0 专属接口；数据、报告与归档脚本保留，可通过 P0_VALIDATION_ENABLED 重新开启
 if settings.p0_validation_enabled:

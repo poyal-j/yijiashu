@@ -44,6 +44,7 @@ from .constants import (
 from .db import SessionLocal, utcnow
 from .models import Job
 from .services import backup as backup_service
+from .services import discover as discover_service
 from .services import prompts
 from .services.ai_key import resolve_api_key
 from .services.deepseek import DeepSeekClient, DeepSeekError, redact_secret
@@ -532,6 +533,8 @@ def run_once(
 BEIJING_TZ = timezone(timedelta(hours=8))
 BACKUP_CHECK_INTERVAL_SECONDS = 60.0
 BACKUP_LOCK_TIMEOUT_SECONDS = 5.0
+# V1.1 自动月报检查：默认检查间隔 60 秒；只有配置的日期/小时才真正触发
+RESEARCH_CHECK_INTERVAL_SECONDS = 60.0
 
 
 def maybe_run_scheduled_backup(
@@ -646,6 +649,38 @@ def run_forever(
     )
     stop = {"flag": False}
     backup_state: dict[str, Any] = {"thread": None, "last_check": None}
+    research_state: dict[str, Any] = {"thread": None, "last_check": None}
+
+    def _start_research_check_if_due() -> None:
+        """在后台线程检查自动月报（V1.1），避免长时间 AI 调用阻塞查询任务轮询。"""
+        thread = research_state.get("thread")
+        if thread is not None and thread.is_alive():
+            return
+        mono = time.monotonic()
+        last = research_state.get("last_check")
+        if last is not None and (mono - last) < RESEARCH_CHECK_INTERVAL_SECONDS:
+            return
+        research_state["last_check"] = mono
+
+        def _runner() -> None:
+            try:
+                result = discover_service.maybe_run_scheduled_research(settings=settings)
+                if result.get("ran"):
+                    logger.info(
+                        "自动月报完成 period=%s report_id=%s status=%s error=%s",
+                        result.get("period"),
+                        result.get("report_id"),
+                        result.get("report_status"),
+                        result.get("error"),
+                    )
+                elif result.get("reason") not in {"not_due", "disabled", "already_done"}:
+                    logger.info("自动月报检查：%s", result)
+            except Exception:  # noqa: BLE001 - 自动月报异常绝不影响查询任务
+                logger.exception("自动月报检查异常（不影响查询任务）")
+
+        thread = threading.Thread(target=_runner, name="yijiashu-auto-research", daemon=True)
+        research_state["thread"] = thread
+        thread.start()
 
     def _start_backup_check_if_due() -> None:
         """在后台线程检查自动备份，避免大文件备份阻塞查询任务轮询。"""
@@ -700,6 +735,7 @@ def run_forever(
     try:
         while not stop["flag"]:
             _start_backup_check_if_due()
+            _start_research_check_if_due()
             try:
                 results = run_once(
                     settings=settings,

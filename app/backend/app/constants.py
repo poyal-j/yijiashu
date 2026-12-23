@@ -1,7 +1,7 @@
 """共享常量：状态、分类、P0 样本类型、价格快照等。"""
 from __future__ import annotations
 
-APP_VERSION = "1.0.0-p0"
+APP_VERSION = "1.1.0"
 
 # ---- 书目信息状态（与设计方案 4.5 对应）----
 INFO_QUERYING = "querying"
@@ -215,6 +215,38 @@ PRICING_2026_12 = {
 
 BUDGET_BUCKET_FIRST_BUILD = "first_build"
 BUDGET_BUCKET_MONTHLY = "monthly"
+
+# ---- V1.1 发现 / 月度调研 ----
+PURPOSE_MONTHLY_RESEARCH = "monthly_research"
+RESEARCH_REPORT_RUNNING = "running"
+RESEARCH_REPORT_SUCCEEDED = "succeeded"
+RESEARCH_REPORT_EMPTY = "empty"
+RESEARCH_REPORT_FAILED = "failed"
+RESEARCH_TRIGGER_MANUAL = "manual"
+RESEARCH_TRIGGER_AUTO = "auto"
+RECOMMENDATION_ACTIVE = "active"
+RECOMMENDATION_WANTED = "wanted"
+RECOMMENDATION_IGNORED = "ignored"
+WISHLIST_WANTED = "wanted"
+WISHLIST_PURCHASED = "purchased"
+KEY_CANDIDATE_PENDING = "pending"
+KEY_CANDIDATE_KEYED = "keyed"
+KEY_CANDIDATE_DISMISSED = "dismissed"
+
+RESEARCH_TYPE_LABELS: dict[str, str] = {
+    "new_edition": "新版 / 修订版",
+    "author_new_work": "作者新作",
+    "subject_new_book": "主题新书",
+    "series_new_volume": "丛书 / 套装补全",
+    "ebook_available": "正版电子版线索",
+}
+RESEARCH_TYPE_ORDER: list[str] = [
+    "new_edition",
+    "author_new_work",
+    "subject_new_book",
+    "series_new_volume",
+    "ebook_available",
+]
 
 # ---- 其他 ----
 DEFAULT_LANGUAGE = "zh-CN"

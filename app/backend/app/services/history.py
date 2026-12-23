@@ -63,6 +63,13 @@ ACTION_LABELS: dict[str, str] = {
     "backup.create": "创建备份",
     "backup.auto": "自动备份",
     "backup.restore_drill": "恢复演练",
+    # 发现 / 月报 / 想买（V1.1）
+    "discover.report.generate": "生成月度调研",
+    "discover.recommendation.feedback": "推荐反馈（想买/忽略）",
+    "discover.wishlist.add": "加入想买清单",
+    "discover.wishlist.update": "更新想买清单",
+    "discover.wishlist.delete": "移除想买清单",
+    "discover.key_candidate.decide": "处理重点候选",
     # 其他
     "settings.update": "修改系统设置",
     "settings.ai.update": "修改 AI 服务设置",
@@ -96,6 +103,14 @@ _CATEGORY_EXACT: dict[str, list[str]] = {
     "import": ["import.commit", "edition.import"],
     "delete": ["edition.delete"],
     "volume": ["edition.volume_create", "edition.split_volume"],
+    "discover": [
+        "discover.report.generate",
+        "discover.recommendation.feedback",
+        "discover.wishlist.add",
+        "discover.wishlist.update",
+        "discover.wishlist.delete",
+        "discover.key_candidate.decide",
+    ],
 }
 _CATEGORY_PREFIX: dict[str, list[str]] = {
     "edit": ["edition.cover."],
@@ -133,6 +148,9 @@ _CATEGORY_ALIASES: dict[str, str] = {
     "volume": "volume",
     "分册": "volume",
     "拆分": "volume",
+    "discover": "discover",
+    "发现": "discover",
+    "月报": "discover",
     "other": "other",
     "其他": "other",
 }

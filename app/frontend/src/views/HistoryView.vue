@@ -26,6 +26,7 @@ const FILTERS: { key: string; label: string }[] = [
   { key: 'reorder', label: '排序' },
   { key: 'edit', label: '编辑' },
   { key: 'volume', label: '分册' },
+  { key: 'discover', label: '发现' },
   { key: 'ebook', label: '电子书' },
   { key: 'import', label: '导入' },
   { key: 'shelf', label: '书架' },
