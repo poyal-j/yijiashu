@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,7 @@ from ..models import (
     User,
     WishlistItem,
 )
+from . import notify as notify_service
 from .audit import record_audit
 from .budget import get_ai_settings, get_budget_summary
 from .deepseek import DeepSeekClient, DeepSeekError
@@ -229,6 +230,11 @@ def _report_summary(report: ResearchReport, *, created_by_name: str | None = Non
         "cost_estimate": round(float(report.cost_estimate or 0.0), 6),
         "error": report.error,
         "counts": report.counts_json if isinstance(report.counts_json, dict) else {},
+        "attempt_count": int(report.attempt_count or 1),
+        "max_attempts": int(report.max_attempts or 1),
+        "next_retry_at": report.next_retry_at,
+        "failure_notified_at": report.failure_notified_at,
+        "notify_error": report.notify_error,
         "created_by": report.created_by,
         "created_by_name": created_by_name,
         "created_at": report.created_at,
@@ -760,6 +766,138 @@ def decide_key_candidate(
 # ---------------------------------------------------------------------------
 # 月度调研上下文与提示词
 # ---------------------------------------------------------------------------
+def _focus_terms(focuses: list[str]) -> list[str]:
+    """把关注方向文本拆成可用于匹配的词：去权重/括号/前缀；如 '医院管理:5' → '医院管理'。"""
+    terms: list[str] = []
+    for raw in focuses or []:
+        text = _clean_text(raw, limit=80)
+        if not text:
+            continue
+        text = re.sub(r"[（(][^）)]*[）)]", " ", text)
+        text = re.sub(r"[:：]\s*\d+(?:\.\d+)?\s*$", "", text).strip()
+        prefix_split = re.match(r"^(?:重点图书|高频标签|关注方向)[:：]\s*(.+)$", text)
+        if prefix_split:
+            parts = re.split(r"[、,，;；]+", prefix_split.group(1))
+        else:
+            parts = [text]
+        for part in parts:
+            term = part.strip().lstrip("#")
+            if len(term) >= 2 and term not in terms:
+                terms.append(term)
+    return terms
+
+
+def _build_key_candidate_pool(
+    editions: list[Edition], key_books: list[Edition], focuses: list[str]
+) -> dict:
+    """确定 AI 重点候选的候补池（非随机全馆藏）。
+
+    规则（服务端确定性预筛，AI 只能从池中选 0–5 本并说明理由）：
+    - 与用户已标注为重点的图书有明确关联：同作者 / 同丛书套装 / 同分类 / 同标签；
+    - 或与「关注方向」文本匹配（书名 / 作者 / 分类 / 标签）；
+    - 已是重点的书不再进入候选池；
+    - 没有任何关联信号的书不进入池，避免 AI 随机挑书。
+    """
+    key_authors: dict[str, Edition] = {}
+    key_tags: dict[str, Edition] = {}
+    key_sets: dict[int, Edition] = {}
+    key_categories: dict[str, Edition] = {}
+    key_cat_ids: dict[int, Edition] = {}
+    for key_book in key_books:
+        for name in _author_names(key_book):
+            key_authors.setdefault(_normalize_key(name), key_book)
+        for tag in _tag_names(key_book):
+            key_tags.setdefault(_normalize_key(tag), key_book)
+        if key_book.set_id:
+            key_sets.setdefault(key_book.set_id, key_book)
+        l1, l2 = _category_names(key_book)
+        for label in (l1, l2):
+            if label:
+                key_categories.setdefault(label, key_book)
+        if key_book.category_id:
+            key_cat_ids.setdefault(key_book.category_id, key_book)
+
+    terms = _focus_terms(focuses)
+    pool: list[dict] = []
+    for edition in editions:
+        if edition.key_flag:
+            continue
+        score = 0.0
+        signals: list[str] = []
+        authors = _author_names(edition)
+        shared_authors = [name for name in authors if _normalize_key(name) in key_authors]
+        if shared_authors:
+            related = key_authors[_normalize_key(shared_authors[0])]
+            score += 3.0 * min(2, len(shared_authors))
+            signals.append(
+                f"与重点图书《{_clean_text(related.title, limit=40)}》同作者（{'、'.join(shared_authors[:3])}）"
+            )
+        if edition.set_id and edition.set_id in key_sets:
+            related = key_sets[edition.set_id]
+            score += 2.0
+            signals.append(f"与重点图书《{_clean_text(related.title, limit=40)}》同丛书/套装")
+        l1, l2 = _category_names(edition)
+        shared_categories = [label for label in (l1, l2) if label and label in key_categories]
+        if shared_categories:
+            related = key_categories[shared_categories[0]]
+            score += 1.5
+            signals.append(
+                f"与重点图书《{_clean_text(related.title, limit=40)}》同分类（{'/'.join(shared_categories)}）"
+            )
+        elif edition.category_id and edition.category_id in key_cat_ids:
+            related = key_cat_ids[edition.category_id]
+            score += 1.5
+            signals.append(f"与重点图书《{_clean_text(related.title, limit=40)}》同分类")
+        tags = _tag_names(edition)
+        shared_tags = [tag for tag in tags if _normalize_key(tag) in key_tags]
+        if shared_tags:
+            related = key_tags[_normalize_key(shared_tags[0])]
+            score += 1.5 * min(3, len(shared_tags))
+            signals.append(
+                f"与重点图书《{_clean_text(related.title, limit=40)}》同标签："
+                + "、".join(f"#{tag}" for tag in shared_tags[:4])
+            )
+        haystack = " ".join(
+            [
+                edition.title or "",
+                " ".join(authors),
+                l1 or "",
+                l2 or "",
+                " ".join(tags),
+            ]
+        ).lower()
+        matched_terms = [term for term in terms if term.lower() in haystack]
+        if matched_terms:
+            score += 2.0 * min(2, len(matched_terms))
+            signals.append("匹配关注方向：" + "、".join(matched_terms[:3]))
+        if score <= 0 or not signals:
+            continue
+        pool.append(
+            {
+                "edition": edition,
+                "edition_id": edition.id,
+                "score": round(score, 2),
+                "signals": signals,
+                "matched_terms": matched_terms,
+                "from_key_books": any(not signal.startswith("匹配关注方向") for signal in signals),
+            }
+        )
+    pool.sort(
+        key=lambda item: (
+            -item["score"],
+            0 if item["from_key_books"] else 1,
+            item["edition"].id or 0,
+        )
+    )
+    pool = pool[:20]
+    return {
+        "items": pool,
+        "ids": [item["edition_id"] for item in pool],
+        "key_book_count": len(key_books),
+        "focus_terms": terms,
+    }
+
+
 def _catalog_context(db: Session, now: datetime) -> dict:
     editions = list(
         db.scalars(
@@ -849,13 +987,16 @@ def _catalog_context(db: Session, now: datetime) -> dict:
         # 上次成功运行前 14 天开始；但不早于 6 个月前且不晚于本次
         candidate_start = _as_utc(prev.finished_at) - timedelta(days=14)
         window_start = max(window_end - timedelta(days=180), min(candidate_start, window_end))
+    effective_focuses = focuses if focuses else derived_focuses
+    candidate_pool = _build_key_candidate_pool(editions, key_books, effective_focuses)
     return {
         "editions": editions,
         "isbn_map": isbn_map,
         "title_map": title_map,
         "key_books": key_books,
-        "focuses": focuses if focuses else derived_focuses,
+        "focuses": effective_focuses,
         "remote_focuses_configured": bool(focuses),
+        "candidate_pool": candidate_pool,
         "catalog_lines": lines,
         "recent_lines": recent_lines,
         "wish_lines": wish_lines,
@@ -881,6 +1022,25 @@ def _build_messages(period: str, ctx: dict, now: datetime) -> list[dict]:
     catalog_text = "\n".join(ctx["catalog_lines"]) or "（馆藏为空）"
     recent_text = "\n".join(ctx["recent_lines"]) or "（近 6 个月暂无推荐记录）"
     wish_text = "\n".join(ctx["wish_lines"]) or "（想买清单为空）"
+    pool = ctx.get("candidate_pool") or {"items": [], "ids": [], "key_book_count": 0, "focus_terms": []}
+    pool_lines: list[str] = []
+    for item in pool["items"]:
+        edition = item["edition"]
+        names = _author_names(edition)
+        pool_lines.append(
+            f"E{edition.id} | 《{_clean_text(edition.title, limit=60)}》 | {'、'.join(names[:4]) or '佚名'} | "
+            f"关联信号：{'；'.join(item['signals'])} | 得分={item['score']}"
+        )
+    if pool_lines:
+        pool_text = "\n".join(pool_lines)
+        pool_rule = (
+            "key_candidates 只能从上面的候补池中选 0–5 本（edition_id 必须是池中 E 编号）；"
+            "候补池由用户的重点标注（同作者/同丛书/同分类/同标签）与关注方向确定性预筛，不是随机全馆藏；"
+            "请优先选择与重点标注关联最强、且值得持续追踪的 1–3 本，并说明关联与理由；不要选池外书目。"
+        )
+    else:
+        pool_text = "（无候补池：当前没有与重点标注/关注方向相关的非重点书目，或馆藏重点为空）"
+        pool_rule = "无候补池时 key_candidates 必须返回 []，不要从全馆藏随机挑选。"
     system = (
         "你是「一架书」私人图书馆的新书调研助理。请使用联网搜索，调研最近值得关注的新书、新版与馆藏相关线索。"
         "必须只返回合法 JSON（不要 Markdown 围栏、不要解释文字），宁可少推荐也不编造。"
@@ -896,6 +1056,9 @@ def _build_messages(period: str, ctx: dict, now: datetime) -> list[dict]:
 
 【馆藏摘要】（格式：id | ISBN | 书名 | 作者 | 版次 | 出版社 | 出版日期 | 是否重点 | 分类 | 标签 | 电子版状态）
 {catalog_text}
+
+【重点候选候补池】（由你的重点图书标注与关注方向预筛；仅用于 key_candidates，不是新书推荐）
+{pool_text}
 
 【近 6 个月已推荐记录（避免重复；已忽略/已购买的也不要再推荐）】
 {recent_text}
@@ -916,7 +1079,7 @@ def _build_messages(period: str, ctx: dict, now: datetime) -> list[dict]:
 3. 与馆藏的关系写清楚（related_edition_ids 只能使用上面馆藏摘要中的 E 编号；可空数组，但不要编造编号）；ebook_available 必须关联馆藏 E 编号。
 4. 重印不得标为 new_edition；无法确认版本时不要推荐；不要为了凑数编造。
 5. 最多 20 条 items；按 priority 从高到低排列。检索不到可靠结果时 items 返回 []。
-6. 另请在 key_candidates 中从【馆藏摘要】里挑选 0–5 本**值得设为重点**的已有书目（必须使用真实 E 编号；只提案，不会自动改星标），给出 reason 与至少 1 条真实 source_urls；没有合适书目返回 []（不要硬凑）。
+6. 另请给出 key_candidates（AI 重点候选）：{pool_rule} 每项必须包含真实 edition_id（池中 E 编号）、reason（说明与重点图书/关注方向的关联及为何值得设为重点）、至少 1 条真实 source_urls；只提案，不会自动改星标；没有合适书目返回 []（不要硬凑、不要选池外书目）。
 7. 只输出一个 JSON 对象，结构：
 {{
   "period": "{period}",
@@ -1120,6 +1283,7 @@ def _validate_key_candidates(raw_candidates: Any, ctx: dict) -> tuple[list[dict]
 
     if not isinstance(raw_candidates, list):
         return [], {"invalid_candidates": 1}
+    pool_ids = set((ctx.get("candidate_pool") or {}).get("ids") or [])
     seen: set[int] = set()
     for raw in raw_candidates:
         if not isinstance(raw, dict):
@@ -1139,6 +1303,10 @@ def _validate_key_candidates(raw_candidates: Any, ctx: dict) -> tuple[list[dict]
             continue
         if edition.key_flag:
             drop("already_key")
+            continue
+        # 关键约束：只能从服务端按重点标注/关注方向预筛出的候补池中选择，拒绝 AI 随机挑选
+        if edition_id not in pool_ids:
+            drop("not_in_shortlist")
             continue
         if edition_id in seen:
             drop("duplicate_candidate")
@@ -1181,12 +1349,12 @@ def _fail_report(
     *,
     actor_id: int | None,
     request_id: str | None,
-    cost: float = 0.0,
 ) -> dict:
+    """将报告置为失败并审计。多次尝试时保留累计费用；重试/邮件由自动调度包装层处理。"""
     report.status = RESEARCH_REPORT_FAILED
     report.error = error
-    report.cost_estimate = round(float(cost), 6)
     report.finished_at = utcnow()
+    report.next_retry_at = None
     report.counts_json = {**(report.counts_json or {}), "items": 0, "key_candidates": 0}
     db.flush()
     record_audit(
@@ -1200,7 +1368,9 @@ def _fail_report(
             "trigger": report.trigger,
             "status": report.status,
             "error": error,
-            "cost_estimate": report.cost_estimate,
+            "attempt_count": int(report.attempt_count or 1),
+            "max_attempts": int(report.max_attempts or 1),
+            "cost_estimate": round(float(report.cost_estimate or 0.0), 6),
         },
         request_id=request_id,
     )
@@ -1230,75 +1400,23 @@ def _record_research_usage(db: Session, report: ResearchReport, chat: Any, setti
     )
     db.add(row)
     report.model = row.model
-    report.cost_estimate = round(float(priced["cost"]), 6)
+    # 自动月报可能重试：费用按尝试累计到报告（失败也保留已发生费用）
+    report.cost_estimate = round(float(report.cost_estimate or 0.0) + float(priced["cost"]), 6)
     db.commit()
     return float(priced["cost"])
 
 
-def generate_monthly_report(
+def _execute_report_generation(
     db: Session,
+    report: ResearchReport,
     *,
-    user: User | None = None,
-    trigger: str = RESEARCH_TRIGGER_MANUAL,
-    confirm: bool = False,
-    settings: Settings | None = None,
-    deepseek: Any | None = None,
-    now: datetime | None = None,
-    request_id: str | None = None,
+    settings: Settings,
+    deepseek: Any | None,
+    now: datetime,
+    request_id: str | None,
+    actor_id: int | None,
 ) -> dict:
-    """生成月报（同步执行）。AI 失败/预算不足/未配置 Key 都会落一条 failed 报告并返回详情。"""
-    settings = settings or get_settings()
-    now_utc = _as_utc(now)
-    period = current_period(now_utc)
-    if trigger not in {RESEARCH_TRIGGER_MANUAL, RESEARCH_TRIGGER_AUTO}:
-        raise bad_request("VALIDATION_ERROR", "trigger 仅支持 manual / auto")
-    if trigger == RESEARCH_TRIGGER_MANUAL and not confirm:
-        raise bad_request("CONFIRM_REQUIRED", "生成月报会调用 AI 并产生费用，请确认后再生成", {"field": "confirm"})
-    is_official = trigger == RESEARCH_TRIGGER_AUTO
-    actor_id = user.id if user is not None else None
-
-    # 并发/幂等保护
-    running = db.scalar(
-        select(ResearchReport)
-        .where(
-            ResearchReport.period == period,
-            ResearchReport.status == RESEARCH_REPORT_RUNNING,
-            ResearchReport.started_at >= now_utc - timedelta(minutes=10),
-        )
-        .order_by(ResearchReport.id.desc())
-        .limit(1)
-    )
-    if running is not None:
-        raise conflict("RESEARCH_RUNNING", "本月月报正在生成中，请稍候刷新", {"report_id": running.id})
-    if is_official:
-        existing_official = db.scalar(
-            select(ResearchReport).where(ResearchReport.period == period, ResearchReport.is_official.is_(True))
-        )
-        if existing_official is not None:
-            raise conflict("RESEARCH_ALREADY_DONE", "本月自动月报已存在", {"report_id": existing_official.id})
-
-    report = ResearchReport(
-        period=period,
-        trigger=trigger,
-        is_official=is_official,
-        status=RESEARCH_REPORT_RUNNING,
-        prompt_version=PROMPT_VERSION,
-        counts_json={},
-        cost_estimate=0.0,
-        created_by=actor_id,
-        created_at=utcnow(),
-        started_at=now_utc,
-    )
-    db.add(report)
-    try:
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raise conflict("RESEARCH_ALREADY_DONE", "本月自动月报已存在")
-    report_id = report.id
-    report = db.get(ResearchReport, report_id)
-    assert report is not None
-
+    """执行一次月报生成（报告行已处于 running）。AI 失败/未配置 Key/预算不足 → failed 报告。"""
     key, _source = resolve_api_key_safe(db)
     if not key:
         return _fail_report(
@@ -1308,7 +1426,7 @@ def generate_monthly_report(
             actor_id=actor_id,
             request_id=request_id,
         )
-    budget = get_budget_summary(db, now=now_utc)
+    budget = get_budget_summary(db, now=now)
     if budget["budget_paused"]["monthly"]:
         return _fail_report(
             db,
@@ -1318,11 +1436,11 @@ def generate_monthly_report(
             request_id=request_id,
         )
 
-    ctx = _catalog_context(db, now_utc)
+    ctx = _catalog_context(db, now)
     report.window_start = ctx["window_start"]
     report.window_end = ctx["window_end"]
     db.commit()
-    messages = _build_messages(period, ctx, now_utc)
+    messages = _build_messages(report.period, ctx, now)
 
     client = deepseek
     owns_client = False
@@ -1344,27 +1462,32 @@ def generate_monthly_report(
                 pass
 
     try:
-        cost = _record_research_usage(db, report, chat, settings, now_utc)
+        _record_research_usage(db, report, chat, settings, now)
     except Exception as exc:  # noqa: BLE001 - 用量记录失败也不能让报告悬空
         return _fail_report(db, report, f"记录 AI 用量失败：{_safe_error(exc, key)}", actor_id=actor_id, request_id=request_id)
 
     try:
         parsed = _parse_json_object(getattr(chat, "content", "") or "")
     except ValueError as exc:
-        return _fail_report(db, report, str(exc), actor_id=actor_id, request_id=request_id, cost=cost)
+        return _fail_report(db, report, str(exc), actor_id=actor_id, request_id=request_id)
 
     summary = _clean_text(parsed.get("summary"), limit=2000) or "本期未返回概述。"
-    recommendations, dropped_items = _validate_recommendations(parsed.get("items"), ctx, period=period)
+    recommendations, dropped_items = _validate_recommendations(parsed.get("items"), ctx, period=report.period)
     key_candidates, dropped_candidates = _validate_key_candidates(parsed.get("key_candidates"), ctx)
     by_type = Counter(rec["type"] for rec in recommendations)
+    pool = ctx.get("candidate_pool") or {"ids": []}
     counts = {
         "items": len(recommendations),
         "by_type": {key: int(by_type.get(key, 0)) for key in RESEARCH_TYPE_ORDER},
         "key_candidates": len(key_candidates),
+        "key_candidate_pool": len(pool.get("ids") or []),
         "dropped": {**dropped_items, **{f"candidate_{k}": v for k, v in dropped_candidates.items()}},
         "window_start": ctx["window_start"].isoformat(),
         "window_end": ctx["window_end"].isoformat(),
     }
+    # 重试场景：先清理该报告可能残留的推荐/候选（失败报告正常为空，这里做防御）
+    db.execute(delete(KeyCandidate).where(KeyCandidate.report_id == report.id))
+    db.execute(delete(Recommendation).where(Recommendation.report_id == report.id))
     for rec in recommendations:
         db.add(
             Recommendation(
@@ -1398,6 +1521,9 @@ def generate_monthly_report(
         )
     report.summary = summary
     report.counts_json = counts
+    report.error = None
+    report.notify_error = None
+    report.next_retry_at = None
     report.status = RESEARCH_REPORT_SUCCEEDED if (recommendations or key_candidates) else RESEARCH_REPORT_EMPTY
     report.finished_at = utcnow()
     db.flush()
@@ -1413,13 +1539,80 @@ def generate_monthly_report(
             "status": report.status,
             "items": len(recommendations),
             "key_candidates": len(key_candidates),
-            "cost_estimate": report.cost_estimate,
+            "key_candidate_pool": len(pool.get("ids") or []),
+            "attempt_count": int(report.attempt_count or 1),
+            "max_attempts": int(report.max_attempts or 1),
+            "cost_estimate": round(float(report.cost_estimate or 0.0), 6),
             "dropped": counts["dropped"],
         },
         request_id=request_id,
     )
     db.commit()
     return report_detail(db, report)
+
+
+def generate_monthly_report(
+    db: Session,
+    *,
+    user: User | None = None,
+    trigger: str = RESEARCH_TRIGGER_MANUAL,
+    confirm: bool = False,
+    settings: Settings | None = None,
+    deepseek: Any | None = None,
+    now: datetime | None = None,
+    request_id: str | None = None,
+) -> dict:
+    """手动生成月报（同步执行；失败不自动重试，由用户决定是否重新生成）。"""
+    settings = settings or get_settings()
+    now_utc = _as_utc(now)
+    period = current_period(now_utc)
+    if trigger != RESEARCH_TRIGGER_MANUAL:
+        raise bad_request("VALIDATION_ERROR", "自动月报由 worker 调度器负责，不能通过手动接口以 auto 触发")
+    if not confirm:
+        raise bad_request("CONFIRM_REQUIRED", "生成月报会调用 AI 并产生费用，请确认后再生成", {"field": "confirm"})
+    actor_id = user.id if user is not None else None
+
+    # 同一时间只允许一个生成任务；自动月报重试也走 official 报告，不允许并发
+    running = db.scalar(
+        select(ResearchReport)
+        .where(
+            ResearchReport.period == period,
+            ResearchReport.status == RESEARCH_REPORT_RUNNING,
+            ResearchReport.started_at >= now_utc - timedelta(minutes=10),
+        )
+        .order_by(ResearchReport.id.desc())
+        .limit(1)
+    )
+    if running is not None:
+        raise conflict("RESEARCH_RUNNING", "本月月报正在生成中，请稍候刷新", {"report_id": running.id})
+
+    report = ResearchReport(
+        period=period,
+        trigger=RESEARCH_TRIGGER_MANUAL,
+        is_official=False,
+        status=RESEARCH_REPORT_RUNNING,
+        prompt_version=PROMPT_VERSION,
+        counts_json={},
+        cost_estimate=0.0,
+        attempt_count=1,
+        max_attempts=1,
+        created_by=actor_id,
+        created_at=utcnow(),
+        started_at=now_utc,
+    )
+    db.add(report)
+    db.commit()
+    report = db.get(ResearchReport, report.id)
+    assert report is not None
+    return _execute_report_generation(
+        db,
+        report,
+        settings=settings,
+        deepseek=deepseek,
+        now=now_utc,
+        request_id=request_id,
+        actor_id=actor_id,
+    )
 
 
 def resolve_api_key_safe(db: Session) -> tuple[str | None, str]:
@@ -1430,16 +1623,165 @@ def resolve_api_key_safe(db: Session) -> tuple[str | None, str]:
 
 
 # ---------------------------------------------------------------------------
-# 自动月报调度（worker 每分钟调用；严格在配置日期的 hour 之后运行，不补跑过期月份）
+# 自动月报：失败重试 + 连续失败 3 次邮件通知
 # ---------------------------------------------------------------------------
+def _notify_failure_if_needed(
+    db: Session, report: ResearchReport, settings: Settings, *, now: datetime
+) -> bool:
+    """连续失败达到上限后发送一次邮件通知；已通知/已尝试过则不再重复发送。"""
+    if report.failure_notified_at is not None:
+        return False
+    result = notify_service.send_research_failure_email(settings, report)
+    report.failure_notified_at = now
+    report.notify_error = None if result.get("sent") else (result.get("error") or "邮件通知未发送")
+    db.flush()
+    record_audit(
+        db,
+        None,
+        "discover.report.notify",
+        "research_report",
+        report.id,
+        after={
+            "period": report.period,
+            "attempt_count": int(report.attempt_count or 1),
+            "max_attempts": int(report.max_attempts or 1),
+            "sent": bool(result.get("sent")),
+            "skipped": bool(result.get("skipped")),
+            "recipients": len(result.get("to") or []),
+            "error": report.notify_error,
+        },
+        request_id=None,
+    )
+    db.commit()
+    return True
+
+
+def _handle_auto_failure(
+    db: Session, report: ResearchReport, *, settings: Settings, now: datetime
+) -> None:
+    """自动月报失败后的分支：未达上限 → 安排重试；达到上限 → 邮件通知。"""
+    attempts = int(report.attempt_count or 1)
+    max_attempts = int(report.max_attempts or 1)
+    if attempts >= max_attempts:
+        report.next_retry_at = None
+        db.flush()
+        _notify_failure_if_needed(db, report, settings, now=now)
+        return
+    delay = max(1, int(get_ai_settings(db).get("research_retry_delay_minutes") or 15))
+    report.next_retry_at = now + timedelta(minutes=delay)
+    db.commit()
+
+
+def run_auto_monthly_attempt(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    settings: Settings | None = None,
+    deepseek: Any | None = None,
+    request_id: str | None = None,
+) -> dict:
+    """执行一次自动月报尝试（首次或重试）：同月复用同一条 official 报告。
+
+    返回 report_detail；若已成功/正在运行/仍在等待重试/已达上限，则直接返回当前详情。
+    """
+    settings = settings or get_settings()
+    now_utc = _as_utc(now)
+    period = current_period(now_utc)
+    ai = get_ai_settings(db)
+    official = db.scalar(
+        select(ResearchReport).where(ResearchReport.period == period, ResearchReport.is_official.is_(True))
+    )
+    report: ResearchReport | None = None
+    if official is None:
+        report = ResearchReport(
+            period=period,
+            trigger=RESEARCH_TRIGGER_AUTO,
+            is_official=True,
+            status=RESEARCH_REPORT_RUNNING,
+            prompt_version=PROMPT_VERSION,
+            counts_json={},
+            cost_estimate=0.0,
+            attempt_count=1,
+            max_attempts=max(1, min(int(ai["research_max_attempts"]), 5)),
+            created_by=None,
+            created_at=utcnow(),
+            started_at=now_utc,
+        )
+        db.add(report)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            report = db.scalar(
+                select(ResearchReport).where(ResearchReport.period == period, ResearchReport.is_official.is_(True))
+            )
+            if report is None:
+                raise conflict("RESEARCH_ALREADY_DONE", "本月自动月报已存在")
+    else:
+        report = official
+        if report.status in (RESEARCH_REPORT_SUCCEEDED, RESEARCH_REPORT_EMPTY):
+            return report_detail(db, report)
+        if report.status == RESEARCH_REPORT_RUNNING:
+            return report_detail(db, report)
+        if report.status != RESEARCH_REPORT_FAILED:
+            return report_detail(db, report)
+        if int(report.attempt_count or 1) >= int(report.max_attempts or 1):
+            _notify_failure_if_needed(db, report, settings, now=now_utc)
+            return report_detail(db, report)
+        if report.next_retry_at is not None and now_utc < _as_utc(report.next_retry_at):
+            return report_detail(db, report)
+        # 开始下一次重试（复用同一条 official 报告，保留累计费用）
+        report.attempt_count = int(report.attempt_count or 1) + 1
+        report.status = RESEARCH_REPORT_RUNNING
+        report.started_at = now_utc
+        report.finished_at = None
+        report.error = None
+        report.notify_error = None
+        report.next_retry_at = None
+        report.counts_json = {}
+        db.execute(delete(KeyCandidate).where(KeyCandidate.report_id == report.id))
+        db.execute(delete(Recommendation).where(Recommendation.report_id == report.id))
+        db.commit()
+
+    assert report is not None
+    report_id = report.id
+    try:
+        _execute_report_generation(
+            db,
+            report,
+            settings=settings,
+            deepseek=deepseek,
+            now=now_utc,
+            request_id=request_id,
+            actor_id=None,
+        )
+    except Exception as exc:  # noqa: BLE001 - 未预期异常也必须让报告落失败并进入重试/通知
+        db.rollback()
+        current = db.get(ResearchReport, report_id)
+        if current is not None and current.status == RESEARCH_REPORT_RUNNING:
+            _fail_report(db, current, _safe_error(exc), actor_id=None, request_id=request_id)
+    current = db.get(ResearchReport, report_id)
+    if current is None:
+        raise conflict("RESEARCH_ALREADY_DONE", "本月自动月报记录不存在")
+    if current.status == RESEARCH_REPORT_FAILED:
+        _handle_auto_failure(db, current, settings=settings, now=now_utc)
+        db.refresh(current)
+    return report_detail(db, current)
+
+
 def maybe_run_scheduled_research(
     *,
     now: datetime | None = None,
     settings: Settings | None = None,
     session_factory: Any | None = None,
-    generate_fn: Any | None = None,
 ) -> dict:
-    """到点自动生成官方月报；同月仅一次；不在配置日当天不补跑（避免某次启动立即产生费用）。"""
+    """自动月报调度（worker 每分钟调用）。
+
+    - 首次：仅在配置日期的设定时间后触发；错过当天不补跑（避免启动即产生费用）。
+    - 失败：按重试间隔自动重跑，最多 max_attempts 次（含首次）；达到上限发邮件通知并停止。
+    - 重试不受“配置日期”限制（首次失败后的当次重试可跨到次日继续完成）。
+    - 已成功/空结果/已达上限：不重复生成；邮件只发一次。
+    """
     settings = settings or get_settings()
     factory = session_factory or SessionLocal
     now_utc = _as_utc(now)
@@ -1452,58 +1794,77 @@ def maybe_run_scheduled_research(
         "report_id": None,
         "report_status": None,
         "error": None,
+        "attempt_count": None,
+        "max_attempts": None,
+        "next_retry_at": None,
+        "notify_error": None,
         "now": now_utc.isoformat(timespec="seconds"),
         "local_time": now_bj.isoformat(timespec="seconds"),
     }
+
+    def _fill(report: ResearchReport | None) -> None:
+        if report is None:
+            return
+        result["report_id"] = report.id
+        result["report_status"] = report.status
+        result["error"] = report.error
+        result["attempt_count"] = int(report.attempt_count or 1)
+        result["max_attempts"] = int(report.max_attempts or 1)
+        result["next_retry_at"] = report.next_retry_at.isoformat() if report.next_retry_at else None
+        result["notify_error"] = report.notify_error
+
     db = factory()
     try:
         ai = get_ai_settings(db)
         if not ai["research_enabled"]:
             result["reason"] = "disabled"
             return result
-        if now_bj.day != int(ai["research_day"]):
-            result["reason"] = "not_due"
-            return result
-        if now_bj.hour < int(ai["research_hour"]):
-            result["reason"] = "not_due"
-            return result
-        existing = db.scalar(
+        official = db.scalar(
             select(ResearchReport).where(ResearchReport.period == period, ResearchReport.is_official.is_(True))
         )
-        if existing is not None:
-            result["reason"] = "already_done"
-            result["report_id"] = existing.id
-            result["report_status"] = existing.status
-            return result
-        running = db.scalar(
-            select(ResearchReport).where(
-                ResearchReport.period == period,
-                ResearchReport.status == RESEARCH_REPORT_RUNNING,
-            )
-        )
-        if running is not None:
-            result["reason"] = "running"
-            result["report_id"] = running.id
-            return result
-        runner = generate_fn or (
-            lambda session, cfg, ref_now: generate_monthly_report(
-                session,
-                user=None,
-                trigger=RESEARCH_TRIGGER_AUTO,
-                confirm=True,
-                settings=cfg,
-                now=ref_now,
-                request_id=None,
-            )
-        )
-        payload = runner(db, settings, now_utc)
+        action = "initial"
+        if official is None:
+            if now_bj.day != int(ai["research_day"]) or now_bj.hour < int(ai["research_hour"]):
+                result["reason"] = "not_due"
+                return result
+        else:
+            _fill(official)
+            if official.status in (RESEARCH_REPORT_SUCCEEDED, RESEARCH_REPORT_EMPTY):
+                result["reason"] = "already_done"
+                return result
+            if official.status == RESEARCH_REPORT_RUNNING:
+                result["reason"] = "running"
+                return result
+            if official.status == RESEARCH_REPORT_FAILED:
+                if int(official.attempt_count or 1) >= int(official.max_attempts or 1):
+                    _notify_failure_if_needed(db, official, settings, now=now_utc)
+                    db.refresh(official)
+                    _fill(official)
+                    result["reason"] = "retry_exhausted"
+                    return result
+                if official.next_retry_at is not None and now_utc < _as_utc(official.next_retry_at):
+                    result["reason"] = "retry_waiting"
+                    return result
+                action = "retry"
+            else:
+                result["reason"] = "already_done"
+                return result
+
+        payload = run_auto_monthly_attempt(db, now=now_utc, settings=settings)
         report = (payload or {}).get("report") if isinstance(payload, dict) else None
+        if not isinstance(report, dict):
+            result["reason"] = "error"
+            result["error"] = "月报生成未返回结果"
+            return result
         result["ran"] = True
-        result["reason"] = "generated"
-        result["report_id"] = report.get("id") if isinstance(report, dict) else None
-        result["report_status"] = report.get("status") if isinstance(report, dict) else None
-        if isinstance(report, dict) and report.get("status") == RESEARCH_REPORT_FAILED:
-            result["error"] = report.get("error")
+        result["reason"] = "generated" if action == "initial" else "retried"
+        result["report_id"] = report.get("id")
+        result["report_status"] = report.get("status")
+        result["error"] = report.get("error")
+        result["attempt_count"] = report.get("attempt_count")
+        result["max_attempts"] = report.get("max_attempts")
+        result["next_retry_at"] = report.get("next_retry_at")
+        result["notify_error"] = report.get("notify_error")
         return result
     except AppError as exc:
         result["reason"] = "skipped"

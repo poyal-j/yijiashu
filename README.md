@@ -20,7 +20,7 @@
 - **操作记录**：全量写操作审计、书目详情时间线、全局记录、按类别筛选与分页；详情含 ID 复用隔离。
 - **备份与恢复**：每日自动备份、手动备份、下载、`--drill` 恢复演练与恢复（先停写，默认拒绝覆盖）。
 - **PWA 与手机**：可安装 PWA、离线应用外壳（不含 `/api` 数据）、自动更新、局域网 HTTPS（自建本地 CA）、摄像头扫码、移动端底部抽屉/滚动优化。
-- **发现与想买（V1.1）**：每月调研月报（默认每月 1 日 02:00 自动生成 + 发现页手动生成）、五类推荐（新版/作者新作/主题新书/丛书补全/电子版线索）、来源 URL 与馆藏/历史推荐/想买清单去重校验、无结果不编造、推荐「想买/忽略」反馈、想买清单（手动添加、备注、已购买、改回、移除）、AI 重点候选（只提案，人工确认后才改星标）、历史月报与失败/空结果状态；详见 [`app/docs/V1.1-发现与想买-使用说明.md`](app/docs/V1.1-发现与想买-使用说明.md)。
+- **发现与想买（V1.1）**：每月调研月报（默认每月 1 日 02:00 自动生成 + 发现页手动生成）、五类推荐（新版/作者新作/主题新书/丛书补全/电子版线索）、来源 URL 与馆藏/历史推荐/想买清单去重校验、无结果不编造、推荐「想买/忽略」反馈、想买清单（手动添加、备注、已购买、改回、移除）、AI 重点候选（候补池按重点图书的同作者/同丛书/同分类/同标签 + 关注方向确定性预筛，AI 只能从池中选 0–5 本；只提案，人工确认后才改星标）、自动月报失败自动重试（含首次最多 3 次、可调 1–5 次与间隔）与连续失败邮件通知（SMTP 可配、测试邮件按钮）、历史月报与失败/空结果/重试状态；详见 [`app/docs/V1.1-发现与想买-使用说明.md`](app/docs/V1.1-发现与想买-使用说明.md)。
 - **AI 预算与独立 Key**：首次建库一次性预算用于资料查询；月度预算用于月度调研等后续任务；成本估算、用量记录与超预算暂停；图书工具使用**独立** DeepSeek API Key（界面配置或专用环境变量，不读取与 DSH 共用的 `DEEPSEEK_API_KEY`）。
 - **P0 历史验证模块**：P0/A01 验证已归档，生产默认 `P0_VALIDATION_ENABLED=false` 关闭 `/api/p0/*`、P0 页面与入口；相关报告与样本数据不随仓库发布。
 - **V1.1 尚未包含**：离线扫码队列、云端正式部署与 PC 同步备份、层位实拍照片等（详见 V1.1 使用说明“当前不包含”章节）。
@@ -32,7 +32,7 @@
 | 后端 | Python 3.12、FastAPI、SQLAlchemy 2、SQLite（WAL）、Alembic、Pydantic v2、Argon2id、Pillow、httpx、pytest |
 | 前端 | Vue 3、TypeScript、Vite 8、Vue Router、vite-plugin-pwa（Workbox）、PDF.js / EPUB.js |
 | 部署 | Windows 本地运行（Uvicorn + 独立 worker）；局域网 HTTPS 由本地 CA + Node 反向代理提供；可选临时隧道 |
-| 测试 | 后端 313 项 pytest（隔离临时 SQLite）；前端 `vue-tsc` + 构建检查 |
+| 测试 | 后端 318 项 pytest（隔离临时 SQLite）；前端 `vue-tsc` + 构建检查 |
 
 ## 目录结构
 
@@ -108,7 +108,7 @@ corepack pnpm dev --host 127.0.0.1
 ```powershell
 cd app\backend
 .\.venv\Scripts\python.exe -m pytest tests -q
-# 预期：313 passed（测试使用隔离临时 SQLite，不触碰 data/library.sqlite3）
+# 预期：318 passed（测试使用隔离临时 SQLite，不触碰 data/library.sqlite3）
 ```
 
 前端检查：
@@ -134,6 +134,8 @@ corepack pnpm build
 | `DEV_SHOW_CREDENTIALS` | 登录页是否显示开发提示；**生产/公网访问必须 `false`** |
 | `P0_VALIDATION_ENABLED` | P0/A01 已归档，默认 `false` 关闭 P0 API、扫码模式与页面 |
 | `BACKUP_ENABLED` / `BACKUP_HOUR` / `BACKUP_DIR` | 自动备份开关、北京时间小时、输出目录 |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TO` | 自动月报连续失败邮件通知；支持 SSL(465) / STARTTLS(587)；建议使用授权码；未配置时只记录“邮件未发送”。详见 V1.1 使用说明 |
+| `RESEARCH_MAX_ATTEMPTS` / `RESEARCH_RETRY_DELAY_MINUTES` | 自动月报失败重试默认值（含首次 3 次、间隔 15 分钟；也可在 AI 设置界面调整） |
 | `EBOOK_MAX_BYTES` / `IMPORT_MAX_BYTES` / `IMPORT_MAX_ROWS` | 电子书、导入文件与行数上限 |
 
 完整变量与默认值见 [`app/backend/.env.example`](app/backend/.env.example)。
@@ -180,7 +182,7 @@ node scripts\lan-https-proxy.cjs
 - API 契约：[`app/docs/API-CONTRACT.md`](app/docs/API-CONTRACT.md)
 - V1.0 补齐接口与页面契约：[`app/docs/V1.0-补齐-接口与页面契约.md`](app/docs/V1.0-补齐-接口与页面契约.md)
 - 分册独立书目：[接口与页面契约](app/docs/分册独立书目-接口与页面契约.md)、[使用说明](app/docs/分册独立书目-使用说明.md)
-- V1.1 发现与想买：[`app/docs/V1.1-发现与想买-使用说明.md`](app/docs/V1.1-发现与想买-使用说明.md)（月报、反馈、想买清单、重点候选、自动月报设置、接口与数据表、当前边界）
+- V1.1 发现与想买：[`app/docs/V1.1-发现与想买-使用说明.md`](app/docs/V1.1-发现与想买-使用说明.md)（月报、反馈、想买清单、重点候选候补池规则、自动重试与邮件通知、接口与数据表、当前边界）
 - 内部运维手册、验收清单、验收证据、P0 报告、备份演练记录、部署/交接材料保留在本机工作区，不随公开仓库发布（其中包含真实馆藏数据与部署信息）。
 
 ## 版本与许可

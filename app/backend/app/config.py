@@ -66,6 +66,22 @@ class Settings(BaseSettings):
     # 留空时使用 data/backups；可设为工作室 PC 上的其他备份目录
     backup_dir: str = ""
 
+    # ---- V1.1 自动月报失败重试 + 邮件通知 ----
+    research_max_attempts: int = 3          # 含首次尝试；连续失败达到该次数后发邮件
+    research_retry_delay_minutes: int = 15  # 每次失败后的重试间隔
+    # 邮件通知（SMTP）；未配置 SMTP_HOST / SMTP_TO 时只记录提示，不会外发邮件。
+    # 推荐使用邮箱服务商的“授权码/应用专用密码”，不要把日常登录密码写进 .env。
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_to: str = ""                       # 收件人，可多个（逗号/分号分隔）
+    smtp_use_ssl: bool = True               # true: SMTPS(465)；false 时可用 STARTTLS(587)
+    smtp_starttls: bool = False
+    smtp_timeout_seconds: int = 15
+    notify_email_enabled: bool = True
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}

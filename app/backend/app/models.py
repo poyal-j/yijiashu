@@ -519,6 +519,12 @@ class ResearchReport(Base):
     counts_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     cost_estimate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default=text("0"))
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # V1.1 自动月报失败重试与邮件通知（手动报告固定 attempt_count=1 / max_attempts=1，不自动重试）
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default=text("3"))
+    next_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    failure_notified_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    notify_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

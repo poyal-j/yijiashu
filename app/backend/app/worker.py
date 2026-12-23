@@ -667,14 +667,18 @@ def run_forever(
                 result = discover_service.maybe_run_scheduled_research(settings=settings)
                 if result.get("ran"):
                     logger.info(
-                        "自动月报完成 period=%s report_id=%s status=%s error=%s",
+                        "自动月报尝试完成 period=%s report_id=%s attempt=%s/%s status=%s next_retry=%s notify_error=%s error=%s",
                         result.get("period"),
                         result.get("report_id"),
+                        result.get("attempt_count"),
+                        result.get("max_attempts"),
                         result.get("report_status"),
+                        result.get("next_retry_at"),
+                        result.get("notify_error"),
                         result.get("error"),
                     )
-                elif result.get("reason") not in {"not_due", "disabled", "already_done"}:
-                    logger.info("自动月报检查：%s", result)
+                elif result.get("reason") in {"error", "skipped"}:
+                    logger.warning("自动月报调度异常：%s", result)
             except Exception:  # noqa: BLE001 - 自动月报异常绝不影响查询任务
                 logger.exception("自动月报检查异常（不影响查询任务）")
 

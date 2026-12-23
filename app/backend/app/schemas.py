@@ -231,6 +231,9 @@ class AISettingsPatch(BaseModel):
     research_day: int | None = Field(default=None, ge=1, le=28)
     research_hour: int | None = Field(default=None, ge=0, le=23)
     research_focuses: list[str] | None = Field(default=None, max_length=12)
+    # 自动月报失败重试：含首次共 max_attempts 次；连续失败达到上限后发邮件通知
+    research_max_attempts: int | None = Field(default=None, ge=1, le=5)
+    research_retry_delay_minutes: int | None = Field(default=None, ge=1, le=1440)
     # 图书管理工具独立 DeepSeek API Key：
     # - 省略或 null：不修改当前配置；
     # - 非空字符串：保存为界面配置（优先级高于专用环境变量）；

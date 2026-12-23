@@ -70,9 +70,11 @@ ACTION_LABELS: dict[str, str] = {
     "discover.wishlist.update": "更新想买清单",
     "discover.wishlist.delete": "移除想买清单",
     "discover.key_candidate.decide": "处理重点候选",
+    "discover.report.notify": "自动月报失败邮件通知",
     # 其他
     "settings.update": "修改系统设置",
     "settings.ai.update": "修改 AI 服务设置",
+    "settings.notify.test": "测试邮件通知",
     "member.create": "新增成员",
     "member.update": "修改成员信息",
     "p0.batch.create": "创建 P0 批次",
@@ -110,6 +112,7 @@ _CATEGORY_EXACT: dict[str, list[str]] = {
         "discover.wishlist.update",
         "discover.wishlist.delete",
         "discover.key_candidate.decide",
+        "discover.report.notify",
     ],
 }
 _CATEGORY_PREFIX: dict[str, list[str]] = {

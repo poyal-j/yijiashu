@@ -9,6 +9,7 @@ from ..deps import get_current_user, get_request_id
 from ..errors import AppError
 from ..models import User
 from ..schemas import AISettingsPatch
+from ..services import notify as notify_service
 from ..services.ai_key import normalize_api_key, resolve_api_key, set_db_api_key
 from ..services.audit import record_audit
 from ..services.budget import ai_settings_payload, get_ai_settings, save_ai_settings
@@ -66,3 +67,29 @@ def patch_ai_settings(
     )
     db.commit()
     return ai_settings_payload(db)
+
+
+@router.post("/settings/notify/test")
+def send_notify_test(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    request_id: str = Depends(get_request_id),
+):
+    """发送一封测试邮件，验证自动月报失败通知的 SMTP 配置（不返回密码）。"""
+    result = notify_service.send_test_email()
+    record_audit(
+        db,
+        user.id,
+        "settings.notify.test",
+        "settings",
+        None,
+        after={
+            "sent": bool(result.get("sent")),
+            "skipped": bool(result.get("skipped")),
+            "recipients": len(result.get("to") or []),
+            "error": result.get("error"),
+        },
+        request_id=request_id,
+    )
+    db.commit()
+    return result

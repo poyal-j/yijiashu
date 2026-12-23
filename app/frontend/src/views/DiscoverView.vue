@@ -83,6 +83,7 @@ const DROP_LABELS: Record<string, string> = {
   invalid_item: '条目格式无效',
   over_limit: '超出条数上限',
   candidate_already_key: '候选已是重点',
+  candidate_not_in_shortlist: '候选不在重点关联池',
   candidate_edition_not_found: '候选书目不存在',
   candidate_duplicate_candidate: '候选重复',
   candidate_missing_source: '候选缺少来源',
@@ -133,6 +134,24 @@ const droppedEntries = computed<{ key: string; label: string; count: number }[]>
     .sort((a, b) => b.count - a.count)
 })
 const failedMessage = computed(() => currentSummary.value?.error || '月报生成失败，请稍后重试')
+const retryHint = computed(() => {
+  const summary = currentSummary.value
+  if (!summary || summary.status !== 'failed') return ''
+  const attempts = summary.attempt_count ?? 1
+  const maxAttempts = summary.max_attempts ?? 1
+  if (attempts < maxAttempts) {
+    return summary.next_retry_at
+      ? `已失败 ${attempts}/${maxAttempts} 次；将于 ${formatDateTime(summary.next_retry_at)} 自动重试（最多尝试 ${maxAttempts} 次，重试不受配置日期限制）。`
+      : `已失败 ${attempts}/${maxAttempts} 次，等待自动重试。`
+  }
+  if (summary.failure_notified_at) {
+    if (summary.notify_error) {
+      return `已连续失败 ${attempts} 次（达到上限），已停止自动重试；邮件通知未发送：${summary.notify_error}。请到「我的 → AI 服务与用量」检查 SMTP 配置后手动重试。`
+    }
+    return `已连续失败 ${attempts} 次（达到上限），已停止自动重试；已发送邮件通知，请排查后手动重试。`
+  }
+  return `已连续失败 ${attempts} 次（达到上限），已停止自动重试；请排查后手动重试。`
+})
 const reportPeriodLabel = computed(() => {
   const period = currentSummary.value?.period
   if (!period) return '本月'
@@ -716,9 +735,10 @@ onMounted(() => {
               <div>
                 <p class="report-failure__title">本次月报生成失败，未写入任何推荐</p>
                 <p class="report-failure__desc">{{ failedMessage }}</p>
+                <p class="report-failure__retry" data-report-retry-info>{{ retryHint }}</p>
               </div>
               <button type="button" class="btn btn--outline btn--sm" data-retry-report @click="openGenerate">
-                <Icon name="refresh" :size="14" />重新生成
+                <Icon name="refresh" :size="14" />手动重新生成
               </button>
             </div>
 
@@ -751,6 +771,13 @@ onMounted(() => {
                 </span>
               </template>
               <span v-else class="report-filtered__summary">未发现需要过滤的条目。</span>
+              <span
+                v-if="currentSummary?.counts?.key_candidate_pool !== undefined"
+                class="filtered-chip"
+                data-key-pool-count
+              >
+                重点候选候补池 {{ currentSummary?.counts?.key_candidate_pool }} 本
+              </span>
             </div>
 
             <!-- 推荐列表 -->
@@ -925,8 +952,12 @@ onMounted(() => {
           <div>
             <h2 class="panel-title">AI 重点候选</h2>
             <p class="panel-desc">
-              AI 从馆藏中挑选“值得设为重点”的书目并给出理由与来源，<b>仅作为候选</b>；只有你点击「设为重点」后才会修改星标。
+              候补池由服务端按你的<b>重点图书标注</b>（同作者 / 同丛书套装 / 同分类 / 同标签）与<b>关注方向</b>确定性预筛，
+              AI 只能从候补池中挑选 0–5 本并给出理由与来源，<b>不会从全馆藏随机挑书</b>；候选<b>仅作提案</b>，只有你点击「设为重点」后才会修改星标。
               已设为重点的书目来源会记为“AI 候选”，随时可在图书详情取消。
+            </p>
+            <p v-if="currentSummary?.counts?.key_candidate_pool !== undefined" class="form-hint" style="margin-top: 4px">
+              最近查看的月报（{{ currentSummary?.period }}）重点候选候补池：{{ currentSummary?.counts?.key_candidate_pool }} 本；本次提出 {{ report?.key_candidates?.length ?? 0 }} 个候选。
             </p>
           </div>
           <button type="button" class="btn btn--outline btn--sm" @click="openGenerate">
@@ -1275,13 +1306,22 @@ onMounted(() => {
               <span class="gen-info__label">独立 API Key</span>
               <strong>{{ ai.api_key_configured ? `已配置（${ai.api_key_source_label}）` : '未配置' }}</strong>
             </div>
+            <div class="gen-info">
+              <span class="gen-info__label">自动月报失败重试</span>
+              <strong>最多 {{ ai.research_max_attempts }} 次（含首次）· 间隔 {{ ai.research_retry_delay_minutes }} 分钟</strong>
+            </div>
+            <div class="gen-info">
+              <span class="gen-info__label">连续失败邮件通知</span>
+              <strong>{{ ai.notify_email_configured ? `已配置：${ai.notify_email_to.join('、')}` : '未配置（仅记录，不发送）' }}</strong>
+            </div>
           </div>
 
           <div class="notice notice--mist">
             <Icon name="info" :size="16" class="notice__icon" />
             <div class="notice__body">
               本次会真实调用 DeepSeek 联网检索，预计耗时约 30–120 秒，费用按实际 token 与峰谷时段估算（通常约 <b>¥0.05–0.3</b>，首次全库上下文可能略高），从<b>月度预算</b>扣除。
-              生成时会包含馆藏摘要与历史推荐用于去重；没有可靠来源的结果会被过滤，不编造推荐。
+              生成时会包含馆藏摘要、历史推荐与重点候选候补池（按重点标注/关注方向预筛）；没有可靠来源的结果会被过滤，不编造推荐。
+              手动生成失败不自动重试；自动月报失败会按上方策略自动重跑，连续失败达到上限后发送邮件通知。
             </div>
           </div>
 
@@ -1823,6 +1863,18 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.65;
   color: var(--color-ink-soft, #52605a);
+  overflow-wrap: anywhere;
+}
+
+.report-failure__retry {
+  margin: 5px 0 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(180, 35, 24, 0.06);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.65;
+  color: var(--color-ink, #1f2a24);
   overflow-wrap: anywhere;
 }
 

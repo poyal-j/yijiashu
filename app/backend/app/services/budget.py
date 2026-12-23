@@ -28,6 +28,7 @@ from .ai_key import (
     mask_api_key,
     resolve_api_key,
 )
+from .notify import notify_email_summary
 
 SETTINGS_KEY = "ai_settings"
 
@@ -69,6 +70,9 @@ def _default_ai_settings() -> dict:
         "research_day": 1,
         "research_hour": 2,
         "research_focuses": [],
+        # 自动月报失败重试：含首次共 max_attempts 次，连续失败达到上限发邮件通知
+        "research_max_attempts": max(1, min(int(getattr(s, "research_max_attempts", 3) or 3), 5)),
+        "research_retry_delay_minutes": max(1, min(int(getattr(s, "research_retry_delay_minutes", 15) or 15), 1440)),
     }
 
 
@@ -84,6 +88,8 @@ def get_ai_settings(db: Session) -> dict:
             "research_day",
             "research_hour",
             "research_focuses",
+            "research_max_attempts",
+            "research_retry_delay_minutes",
         ):
             if k in row.value_json and row.value_json[k] is not None:
                 base[k] = row.value_json[k]
@@ -101,6 +107,14 @@ def get_ai_settings(db: Session) -> dict:
     except (TypeError, ValueError):
         base["research_hour"] = 2
     base["research_focuses"] = _clean_research_focuses(base["research_focuses"])
+    try:
+        base["research_max_attempts"] = max(1, min(int(base["research_max_attempts"]), 5))
+    except (TypeError, ValueError):
+        base["research_max_attempts"] = 3
+    try:
+        base["research_retry_delay_minutes"] = max(1, min(int(base["research_retry_delay_minutes"]), 1440))
+    except (TypeError, ValueError):
+        base["research_retry_delay_minutes"] = 15
     return base
 
 
@@ -124,6 +138,16 @@ def save_ai_settings(db: Session, patch: dict, actor_id: int | None = None) -> d
             pass
     if "research_focuses" in patch and patch["research_focuses"] is not None:
         current["research_focuses"] = _clean_research_focuses(patch["research_focuses"])
+    if "research_max_attempts" in patch and patch["research_max_attempts"] is not None:
+        try:
+            current["research_max_attempts"] = max(1, min(int(patch["research_max_attempts"]), 5))
+        except (TypeError, ValueError):
+            pass
+    if "research_retry_delay_minutes" in patch and patch["research_retry_delay_minutes"] is not None:
+        try:
+            current["research_retry_delay_minutes"] = max(1, min(int(patch["research_retry_delay_minutes"]), 1440))
+        except (TypeError, ValueError):
+            pass
     if row is None:
         row = Setting(key=SETTINGS_KEY, value_json=current, updated_by=actor_id)
         db.add(row)
@@ -329,6 +353,9 @@ def ai_settings_payload(db: Session) -> dict:
         "research_day": ai["research_day"],
         "research_hour": ai["research_hour"],
         "research_focuses": ai["research_focuses"],
+        "research_max_attempts": ai["research_max_attempts"],
+        "research_retry_delay_minutes": ai["research_retry_delay_minutes"],
+        **notify_email_summary(),
         "total_spent_cny": round(float(total_spent), 6),
         "total_calls": int(total_calls),
         "budget_paused": summary["budget_paused"],

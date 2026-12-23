@@ -833,6 +833,16 @@ export interface AiSettings {
   research_day: number
   research_hour: number
   research_focuses: string[]
+  /** 自动月报失败重试：含首次共 max_attempts 次；连续失败达到上限后发邮件通知 */
+  research_max_attempts: number
+  research_retry_delay_minutes: number
+  /** 邮件通知状态（SMTP 配置来自 .env；只返回状态与收件人，不返回密码） */
+  notify_email_enabled: boolean
+  notify_email_configured: boolean
+  notify_email_to: string[]
+  notify_email_from: string
+  smtp_host: string
+  smtp_port: number
 }
 
 export interface AiSettingsPatch {
@@ -845,6 +855,8 @@ export interface AiSettingsPatch {
   research_day?: number
   research_hour?: number
   research_focuses?: string[]
+  research_max_attempts?: number
+  research_retry_delay_minutes?: number
 }
 
 /* ------------------------------ 书架 / 层管理（V1.0 补齐） ------------------------------ */
@@ -1140,10 +1152,16 @@ export interface ResearchReportSummary {
     items?: number
     by_type?: Record<string, number>
     key_candidates?: number
+    key_candidate_pool?: number
     dropped?: Record<string, number>
     window_start?: string
     window_end?: string
   }
+  attempt_count: number
+  max_attempts: number
+  next_retry_at: string | null
+  failure_notified_at: string | null
+  notify_error: string | null
   created_by: number | null
   created_by_name: string | null
   created_at: string

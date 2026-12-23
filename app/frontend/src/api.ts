@@ -749,6 +749,19 @@ export async function patchAiSettings(payload: AiSettingsPatch): Promise<AiSetti
   return request<AiSettings>('/settings/ai', { method: 'PATCH', body: payload })
 }
 
+export interface NotifyTestResult {
+  sent: boolean
+  skipped: boolean
+  error: string | null
+  to: string[]
+  from: string
+}
+
+/** 发送自动月报失败通知的测试邮件（SMTP 配置来自 .env；不返回密码）。 */
+export async function sendNotifyTestEmail(): Promise<NotifyTestResult> {
+  return request<NotifyTestResult>('/settings/notify/test', { method: 'POST', timeoutMs: 30000 })
+}
+
 /* ------------------------------ V1.1 发现 / 月报 / 想买 ------------------------------ */
 
 export async function getDiscoverOverview(): Promise<DiscoverOverview> {

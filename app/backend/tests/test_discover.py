@@ -39,9 +39,10 @@ def _create_edition(client, title: str) -> int:
 def _install_fake_ai(
     monkeypatch,
     *,
-    content: dict | list | None = None,
+    content: dict | list | str | None = None,
     error: Exception | None = None,
     usage: dict | None = None,
+    sequence: list[dict | str | Exception] | None = None,
 ):
     calls: list[dict] = []
 
@@ -56,9 +57,15 @@ def _install_fake_ai(
 
         def chat_web_tools(self, messages, **kwargs):
             calls.append({"messages": messages, "kwargs": kwargs, "api_key": self.api_key})
-            if error is not None:
+            if sequence is not None:
+                item = sequence[min(len(calls) - 1, len(sequence) - 1)]
+                if isinstance(item, Exception):
+                    raise item
+                payload = item
+            elif error is not None:
                 raise error
-            payload = content if content is not None else {}
+            else:
+                payload = content if content is not None else {}
             return SimpleNamespace(
                 content=payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False),
                 usage=usage or {"prompt_tokens": 2000, "completion_tokens": 500, "prompt_cache_hit_tokens": 0},
@@ -113,6 +120,8 @@ def test_discover_requires_login(client):
 
 def test_generate_monthly_report_validates_filters_dedupes_and_never_auto_keys(auth_client, db, monkeypatch):
     e_existing, e_key, e_have, e_normal = _prepare_editions(auth_client, db)
+    # 关注方向“卫生经济学”使 e_normal 进入重点候选候补池；e_existing 不在池中（不应被 AI 随机选中）
+    auth_client.patch("/api/settings/ai", json={"research_focuses": ["卫生经济学:3"]}, headers=CSRF)
     calls = _install_fake_ai(
         monkeypatch,
         content=_report_body(
@@ -239,6 +248,7 @@ def test_generate_monthly_report_validates_filters_dedupes_and_never_auto_keys(a
             ],
             key_candidates=[
                 {"edition_id": e_normal, "reason": "馆藏卫生经济学重要且与本月关注方向一致。", "source_urls": [PUBLIC_URL]},
+                {"edition_id": e_existing, "reason": "与重点标注/关注方向无关，应被候补池拒绝。", "source_urls": [PUBLIC_URL]},
                 {"edition_id": e_key, "reason": "已是重点，不应重复候选。", "source_urls": [PUBLIC_URL]},
                 {"edition_id": 99999, "reason": "不存在的书目。", "source_urls": [PUBLIC_URL]},
                 {"edition_id": e_normal, "reason": "重复候选。", "source_urls": [PUBLIC_URL]},
@@ -264,8 +274,10 @@ def test_generate_monthly_report_validates_filters_dedupes_and_never_auto_keys(a
     assert dropped["duplicate_in_report"] == 1
     assert dropped["ebook_already_have"] == 1
     assert dropped["candidate_already_key"] == 1
+    assert dropped["candidate_not_in_shortlist"] == 1
     assert dropped["candidate_edition_not_found"] == 1
     assert dropped["candidate_duplicate_candidate"] == 1
+    assert report["counts"]["key_candidate_pool"] == 1
 
     recs = data["recommendations"]
     assert len(recs) == 3
@@ -322,8 +334,65 @@ def test_generate_monthly_report_validates_filters_dedupes_and_never_auto_keys(a
     assert overview["pending_key_candidates"] >= 1
 
 
+def test_key_candidate_pool_is_based_on_key_annotations_and_focus(auth_client, db, monkeypatch):
+    """重点候选不是随机全馆藏：候补池按重点图书的同作者/同标签/同分类 + 关注方向预筛。"""
+    def _create(title: str, authors: list[dict], category_l1: str, tags: list[str]) -> int:
+        r = auth_client.post(
+            "/api/editions/manual",
+            json={
+                "title": title,
+                "shelf_level_code": "A01",
+                "authors": authors,
+                "category_l1": category_l1,
+                "tags": tags,
+            },
+            headers=CSRF,
+        )
+        assert r.status_code == 200, r.text
+        return int(r.json()["edition"]["id"])
+
+    key_ed = _create("医院管理导论", [{"name": "张三", "role": "主编"}], "医院管理", ["医院评审"])
+    related = _create("医院评审实务", [{"name": "张三", "role": "作者"}], "医院管理", ["医院评审"])
+    unrelated = _create("Python 入门", [{"name": "李四", "role": "作者"}], "其他", ["编程"])
+    r_key = auth_client.post(f"/api/editions/{key_ed}/key", json={"key_flag": True}, headers=CSRF)
+    assert r_key.status_code == 200, r_key.text
+    auth_client.patch("/api/settings/ai", json={"research_focuses": ["医院管理:5"]}, headers=CSRF)
+
+    calls = _install_fake_ai(
+        monkeypatch,
+        content=_report_body(
+            items=[],
+            key_candidates=[
+                {"edition_id": related, "reason": "与重点图书《医院管理导论》同作者、同标签，建议重点追踪。", "source_urls": [PUBLIC_URL]},
+                {"edition_id": unrelated, "reason": "与重点标注无关，应被候补池拒绝。", "source_urls": [PUBLIC_URL]},
+                {"edition_id": key_ed, "reason": "已是重点，不应重复候选。", "source_urls": [PUBLIC_URL]},
+            ],
+        ),
+    )
+    r = _generate(auth_client)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    report = data["report"]
+    assert report["status"] == "succeeded"
+    assert report["counts"]["key_candidate_pool"] == 1
+    assert report["counts"]["dropped"]["candidate_not_in_shortlist"] == 1
+    assert report["counts"]["dropped"]["candidate_already_key"] == 1
+    candidates = data["key_candidates"]
+    assert len(candidates) == 1 and candidates[0]["edition_id"] == related
+    prompt_text = "\n".join(m["content"] for m in calls[0]["messages"])
+    assert "重点候选候补池" in prompt_text
+    assert "同作者" in prompt_text and "同标签" in prompt_text
+    assert "《医院评审实务》" in prompt_text
+    assert "Python 入门" not in prompt_text.split("【重点候选候补池】")[1].split("【近 6 个月已推荐记录】")[0]
+    # 仍不会自动改星标：相关书在决定前 key_flag 保持 False
+    db.expire_all()
+    assert db.get(Edition, related).key_flag is False
+    assert db.get(Edition, unrelated).key_flag is False
+
+
 def test_report_feedback_wishlist_and_key_candidate_flow(auth_client, db, monkeypatch):
     e_existing, e_key, e_have, e_normal = _prepare_editions(auth_client, db)
+    auth_client.patch("/api/settings/ai", json={"research_focuses": ["卫生经济学:3"]}, headers=CSRF)
     _install_fake_ai(
         monkeypatch,
         content=_report_body(
@@ -574,6 +643,11 @@ def test_research_settings_patch_and_validation(auth_client):
     assert current["research_enabled"] is True
     assert current["research_day"] == 1 and current["research_hour"] == 2
     assert current["research_focuses"] == []
+    assert current["research_max_attempts"] == 3
+    assert current["research_retry_delay_minutes"] == 15
+    # 邮件通知配置在测试环境未配置；只暴露状态，不暴露任何密码
+    assert current["notify_email_configured"] is False
+    assert "smtp_password" not in current
     patch = auth_client.patch(
         "/api/settings/ai",
         json={
@@ -581,6 +655,8 @@ def test_research_settings_patch_and_validation(auth_client):
             "research_day": 15,
             "research_hour": 3,
             "research_focuses": [" 医院管理:5 ", "医疗政策", "医院管理:5", "", "医疗信息化:3"],
+            "research_max_attempts": 4,
+            "research_retry_delay_minutes": 20,
         },
         headers=CSRF,
     )
@@ -588,14 +664,48 @@ def test_research_settings_patch_and_validation(auth_client):
     body = patch.json()
     assert body["research_day"] == 15 and body["research_hour"] == 3
     assert body["research_focuses"] == ["医院管理:5", "医疗政策", "医疗信息化:3"]
+    assert body["research_max_attempts"] == 4
+    assert body["research_retry_delay_minutes"] == 20
     # 越界校验
-    bad = auth_client.patch("/api/settings/ai", json={"research_day": 29}, headers=CSRF)
-    assert bad.status_code == 422
-    bad_hour = auth_client.patch("/api/settings/ai", json={"research_hour": 24}, headers=CSRF)
-    assert bad_hour.status_code == 422
+    for bad_payload in (
+        {"research_day": 29},
+        {"research_hour": 24},
+        {"research_max_attempts": 0},
+        {"research_max_attempts": 6},
+        {"research_retry_delay_minutes": 0},
+        {"research_retry_delay_minutes": 1441},
+    ):
+        bad = auth_client.patch("/api/settings/ai", json=bad_payload, headers=CSRF)
+        assert bad.status_code == 422, bad_payload
     # 关闭自动月报
     off = auth_client.patch("/api/settings/ai", json={"research_enabled": False}, headers=CSRF)
     assert off.json()["research_enabled"] is False
+
+
+def test_notify_test_endpoint_reports_skipped_or_sent(auth_client, db, monkeypatch):
+    # 默认未配置 SMTP → skipped，不抛异常，并写审计
+    r = auth_client.post("/api/settings/notify/test", headers=CSRF)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["sent"] is False and body["skipped"] is True
+    assert "SMTP" in (body["error"] or "")
+    audit = db.scalars(select(AuditLog).where(AuditLog.action == "settings.notify.test")).all()
+    assert len(audit) == 1 and audit[0].after_json["skipped"] is True
+
+    # 配置 SMTP 后（用假发送器）→ sent；审计仅记录数量/结果，不记录密码
+    captured = {}
+
+    def fake_send(settings, subject, body_text):
+        captured["subject"] = subject
+        captured["body"] = body_text
+        return {"sent": True, "skipped": False, "error": None, "to": ["owner@example.com"], "from": "bot@example.com"}
+
+    monkeypatch.setattr(discover_service.notify_service, "send_email", fake_send)
+    r2 = auth_client.post("/api/settings/notify/test", headers=CSRF)
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["sent"] is True and r2.json()["skipped"] is False
+    assert "邮件通知测试" in captured["subject"]
+    assert "sk-test" not in captured["body"] and "password" not in captured["body"].lower()
 
 
 def test_auto_scheduler_due_once_and_respects_disabled(auth_client, db, monkeypatch):
@@ -628,14 +738,178 @@ def test_auto_scheduler_due_once_and_respects_disabled(auth_client, db, monkeypa
 
 
 def test_auto_scheduler_budget_failure_is_visible_and_marks_official(auth_client, db, monkeypatch):
-    _install_fake_ai(monkeypatch, content=_report_body(items=[], key_candidates=[]))
-    auth_client.patch("/api/settings/ai", json={"monthly_budget_cny": 0}, headers=CSRF)
+    fake_emails = []
+
+    def fake_send(settings, subject, body_text):
+        fake_emails.append({"subject": subject, "body": body_text})
+        return {"sent": True, "skipped": False, "error": None, "to": ["owner@example.com"], "from": "bot@example.com"}
+
+    monkeypatch.setattr(discover_service.notify_service, "send_email", fake_send)
+    calls = _install_fake_ai(monkeypatch, content=_report_body(items=[], key_candidates=[]))
+    auth_client.patch(
+        "/api/settings/ai",
+        json={"monthly_budget_cny": 0, "research_max_attempts": 3, "research_retry_delay_minutes": 15},
+        headers=CSRF,
+    )
     settings = get_settings()
-    run = discover_service.maybe_run_scheduled_research(now=datetime(2026, 12, 1, 2, 5, tzinfo=BEIJING), settings=settings)
+    t0 = datetime(2026, 12, 1, 2, 5, tzinfo=BEIJING)
+    # 首次失败：不调用 AI（预算用尽），安排重试；连续失败未达 3 次不发邮件
+    run = discover_service.maybe_run_scheduled_research(now=t0, settings=settings)
     assert run["ran"] is True and run["report_status"] == "failed", run
     assert "月度预算" in (run["error"] or "")
+    assert run["attempt_count"] == 1 and run["max_attempts"] == 3
+    assert run["next_retry_at"] is not None and run["notify_error"] is None
+    assert fake_emails == [] and calls == []
     report = db.get(ResearchReport, run["report_id"])
     assert report is not None and report.is_official is True and report.status == "failed"
-    # 不重复生成
-    again = discover_service.maybe_run_scheduled_research(now=datetime(2026, 12, 1, 2, 6, tzinfo=BEIJING), settings=settings)
-    assert again["ran"] is False and again["reason"] == "already_done"
+    assert report.attempt_count == 1 and report.failure_notified_at is None
+
+    # 未到重试时间：等待，不重复生成
+    waiting = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=1), settings=settings)
+    assert waiting["ran"] is False and waiting["reason"] == "retry_waiting"
+    assert fake_emails == [] and calls == []
+
+    # 第 2 次尝试失败 → 仍安排重试
+    run2 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=15), settings=settings)
+    assert run2["ran"] is True and run2["reason"] == "retried", run2
+    assert run2["report_id"] == run["report_id"] and run2["attempt_count"] == 2
+    assert run2["report_status"] == "failed" and run2["next_retry_at"] is not None
+    assert fake_emails == [] and calls == []
+
+    # 第 3 次尝试失败 → 达到上限，发邮件通知并停止重试
+    run3 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=30), settings=settings)
+    assert run3["ran"] is True and run3["reason"] == "retried", run3
+    assert run3["report_id"] == run["report_id"] and run3["attempt_count"] == 3
+    assert run3["report_status"] == "failed" and run3["next_retry_at"] is None
+    assert len(fake_emails) == 1
+    assert "连续失败 3 次" in fake_emails[0]["subject"] and "2026-12" in fake_emails[0]["subject"]
+    assert "月度预算" in fake_emails[0]["body"]
+    assert fake_emails[0]["body"].find("API Key") >= 0
+    db.expire_all()
+    report = db.get(ResearchReport, run["report_id"])
+    assert report is not None and report.failure_notified_at is not None and report.notify_error is None
+    assert report.next_retry_at is None
+    notify_audits = db.scalars(select(AuditLog).where(AuditLog.action == "discover.report.notify")).all()
+    assert len(notify_audits) == 1
+    assert notify_audits[0].after_json["sent"] is True and notify_audits[0].after_json["attempt_count"] == 3
+    assert calls == []
+    assert len(db.scalars(select(ResearchReport)).all()) == 1
+
+    # 达到上限后再次检查：不再尝试、不重复发邮件
+    exhausted = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=31), settings=settings)
+    assert exhausted["ran"] is False and exhausted["reason"] == "retry_exhausted"
+    assert len(fake_emails) == 1 and calls == []
+
+
+def test_auto_retry_succeeds_after_transient_failures(auth_client, db, monkeypatch):
+    """连续失败自动重跑：第 1、2 次失败，第 3 次成功；同一 official 报告，不重复建报告、不邮件。"""
+    seq = [
+        RuntimeError("临时网络错误 1"),
+        RuntimeError("临时网络错误 2"),
+        _report_body(items=[], key_candidates=[], summary="第三次重试成功"),
+    ]
+    calls = _install_fake_ai(monkeypatch, sequence=seq)
+    fake_emails = []
+
+    def fake_send(settings, subject, body_text):
+        fake_emails.append(subject)
+        return {"sent": True, "skipped": False, "error": None, "to": ["owner@example.com"], "from": "bot@example.com"}
+
+    monkeypatch.setattr(discover_service.notify_service, "send_email", fake_send)
+    auth_client.patch(
+        "/api/settings/ai",
+        json={"research_max_attempts": 3, "research_retry_delay_minutes": 10},
+        headers=CSRF,
+    )
+    settings = get_settings()
+    t0 = datetime(2026, 12, 1, 2, 5, tzinfo=BEIJING)
+    r1 = discover_service.maybe_run_scheduled_research(now=t0, settings=settings)
+    assert r1["ran"] is True and r1["report_status"] == "failed" and r1["attempt_count"] == 1
+    assert r1["next_retry_at"] is not None and len(calls) == 1
+    # 未到重试时间不触发
+    w = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=5), settings=settings)
+    assert w["ran"] is False and w["reason"] == "retry_waiting" and len(calls) == 1
+    # 第 2 次失败，继续安排重试
+    r2 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=10), settings=settings)
+    assert r2["ran"] is True and r2["reason"] == "retried" and r2["report_status"] == "failed"
+    assert r2["report_id"] == r1["report_id"] and r2["attempt_count"] == 2 and len(calls) == 2
+    # 第 3 次成功：同一报告变为 empty，重试时间清空
+    r3 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=20), settings=settings)
+    assert r3["ran"] is True and r3["reason"] == "retried" and r3["report_id"] == r1["report_id"]
+    assert r3["report_status"] == "empty" and r3["attempt_count"] == 3
+    assert r3["next_retry_at"] is None and r3["error"] is None and len(calls) == 3
+    report = db.get(ResearchReport, r1["report_id"])
+    assert report is not None
+    assert report.status == "empty" and report.attempt_count == 3 and report.error is None
+    assert report.next_retry_at is None and report.failure_notified_at is None
+    assert report.summary.startswith("第三次重试成功")
+    assert fake_emails == []
+    assert len(db.scalars(select(ResearchReport)).all()) == 1
+    # 成功后再检查不重复生成
+    again = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=25), settings=settings)
+    assert again["ran"] is False and again["reason"] == "already_done" and len(calls) == 3
+
+
+def test_auto_consecutive_failures_email_redacts_key_and_notifies_once(auth_client, db, monkeypatch):
+    seq = [
+        RuntimeError("upstream error key=sk-test-not-a-real-key"),
+        RuntimeError("upstream error key=sk-test-not-a-real-key"),
+        RuntimeError("upstream error key=sk-test-not-a-real-key"),
+    ]
+    calls = _install_fake_ai(monkeypatch, sequence=seq)
+    emails = []
+
+    def fake_send(settings, subject, body_text):
+        emails.append({"subject": subject, "body": body_text})
+        return {"sent": True, "skipped": False, "error": None, "to": ["owner@example.com"], "from": "bot@example.com"}
+
+    monkeypatch.setattr(discover_service.notify_service, "send_email", fake_send)
+    auth_client.patch(
+        "/api/settings/ai",
+        json={"research_max_attempts": 3, "research_retry_delay_minutes": 5},
+        headers=CSRF,
+    )
+    settings = get_settings()
+    t0 = datetime(2026, 12, 1, 2, 5, tzinfo=BEIJING)
+    discover_service.maybe_run_scheduled_research(now=t0, settings=settings)
+    discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=5), settings=settings)
+    r3 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=10), settings=settings)
+    assert r3["ran"] is True and r3["attempt_count"] == 3 and r3["report_status"] == "failed"
+    assert r3["next_retry_at"] is None
+    assert len(calls) == 3 and len(emails) == 1
+    assert "sk-test-not-a-real-key" not in emails[0]["subject"]
+    assert "sk-test-not-a-real-key" not in emails[0]["body"]
+    assert "连续失败 3 次" in emails[0]["subject"]
+    report = db.get(ResearchReport, r3["report_id"])
+    assert report is not None and report.failure_notified_at is not None and report.notify_error is None
+    assert "sk-test-not-a-real-key" not in (report.error or "")
+    # 再次检查不再重试、不再发邮件
+    again = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=11), settings=settings)
+    assert again["ran"] is False and again["reason"] == "retry_exhausted"
+    assert len(calls) == 3 and len(emails) == 1
+    notify_audits = db.scalars(select(AuditLog).where(AuditLog.action == "discover.report.notify")).all()
+    assert len(notify_audits) == 1
+    assert notify_audits[0].after_json["recipients"] == 1
+
+
+def test_auto_retry_email_unconfigured_is_visible_and_does_not_crash(auth_client, db, monkeypatch):
+    """未配置 SMTP 时：3 次失败仍停止重试，但明确记录“邮件未发送：未配置”，不抛异常。"""
+    _install_fake_ai(monkeypatch, sequence=[RuntimeError("boom 1"), RuntimeError("boom 2"), RuntimeError("boom 3")])
+    auth_client.patch(
+        "/api/settings/ai",
+        json={"research_max_attempts": 3, "research_retry_delay_minutes": 1},
+        headers=CSRF,
+    )
+    settings = get_settings()
+    t0 = datetime(2026, 12, 1, 2, 5, tzinfo=BEIJING)
+    discover_service.maybe_run_scheduled_research(now=t0, settings=settings)
+    discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=1), settings=settings)
+    r3 = discover_service.maybe_run_scheduled_research(now=t0 + timedelta(minutes=2), settings=settings)
+    assert r3["report_status"] == "failed" and r3["attempt_count"] == 3
+    assert r3["notify_error"] and "SMTP" in r3["notify_error"]
+    report = db.get(ResearchReport, r3["report_id"])
+    assert report is not None and report.failure_notified_at is not None and report.notify_error
+    assert report.next_retry_at is None
+    audit = db.scalars(select(AuditLog).where(AuditLog.action == "discover.report.notify")).all()
+    assert len(audit) == 1 and audit[0].after_json["sent"] is False
+    assert audit[0].after_json["skipped"] is True

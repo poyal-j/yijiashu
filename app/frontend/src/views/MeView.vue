@@ -13,6 +13,7 @@ import {
   getMembers,
   getStatsOverview,
   patchAiSettings,
+  sendNotifyTestEmail,
 } from '../api'
 import { auth, loadMeta, logoutUser } from '../auth'
 import { AI_BUDGET_NOTE, P0_CONCLUSION_STATUS_LABEL, USAGE_PURPOSE_LABEL } from '../constants'
@@ -213,7 +214,13 @@ const aiForm = reactive({
   researchDay: '1',
   researchHour: '2',
   researchFocuses: '',
+  researchMaxAttempts: '3',
+  researchRetryDelay: '15',
 })
+
+const notifyTesting = ref(false)
+const notifyTestMessage = ref('')
+const notifyTestOk = ref(false)
 
 const aiLookupOptions = computed(() => {
   const options = [...(ai.value?.lookup_modes ?? [])]
@@ -234,6 +241,10 @@ function initAiForm(data: AiSettings): void {
   aiForm.researchDay = String(data.research_day ?? 1)
   aiForm.researchHour = String(data.research_hour ?? 2)
   aiForm.researchFocuses = (data.research_focuses ?? []).join('\n')
+  aiForm.researchMaxAttempts = String(data.research_max_attempts ?? 3)
+  aiForm.researchRetryDelay = String(data.research_retry_delay_minutes ?? 15)
+  notifyTestMessage.value = ''
+  notifyTestOk.value = false
 }
 
 async function loadAi(): Promise<void> {
@@ -323,6 +334,20 @@ async function saveAi(): Promise<void> {
   if (JSON.stringify(researchFocuses) !== JSON.stringify(current.research_focuses ?? [])) {
     payload.research_focuses = researchFocuses
   }
+  const researchMaxAttempts = Number(aiForm.researchMaxAttempts)
+  const researchRetryDelay = Number(aiForm.researchRetryDelay)
+  if (!Number.isInteger(researchMaxAttempts) || researchMaxAttempts < 1 || researchMaxAttempts > 5) {
+    aiSaveError.value = '失败自动重试上限需为 1–5 的整数（含首次尝试）'
+    return
+  }
+  if (!Number.isInteger(researchRetryDelay) || researchRetryDelay < 1 || researchRetryDelay > 1440) {
+    aiSaveError.value = '重试间隔需为 1–1440 分钟的整数'
+    return
+  }
+  if (researchMaxAttempts !== current.research_max_attempts) payload.research_max_attempts = researchMaxAttempts
+  if (researchRetryDelay !== current.research_retry_delay_minutes) {
+    payload.research_retry_delay_minutes = researchRetryDelay
+  }
   const apiKey = aiForm.apiKey.trim()
   if (apiKey) {
     if (/\s/.test(apiKey)) {
@@ -350,6 +375,29 @@ async function saveAi(): Promise<void> {
     aiSaveError.value = errorMessageOf(err, '保存失败，请稍后重试')
   } finally {
     aiSaving.value = false
+  }
+}
+
+async function sendNotifyTest(): Promise<void> {
+  if (notifyTesting.value) return
+  notifyTesting.value = true
+  notifyTestMessage.value = ''
+  notifyTestOk.value = false
+  try {
+    const result = await sendNotifyTestEmail()
+    notifyTestOk.value = Boolean(result.sent)
+    if (result.sent) {
+      notifyTestMessage.value = `测试邮件已发送到：${(result.to || []).join('、') || '已配置收件人'}；请检查收件箱/垃圾邮件箱。`
+      showToast('测试邮件已发送，请查收', 'success')
+    } else {
+      notifyTestMessage.value = `邮件未发送：${result.error || '未知原因'}`
+      showToast('测试邮件未发送，请查看提示', 'error')
+    }
+  } catch (err) {
+    notifyTestOk.value = false
+    notifyTestMessage.value = errorMessageOf(err, '发送测试邮件失败，请稍后重试')
+  } finally {
+    notifyTesting.value = false
   }
 }
 
@@ -1147,6 +1195,28 @@ onMounted(() => {
               </select>
               <span class="form-hint">默认 02:00；仅在当天设定时间之后触发。</span>
             </label>
+            <label class="form-field">
+              <span class="form-label">失败自动重试上限（含首次）</span>
+              <select v-model="aiForm.researchMaxAttempts" class="form-select" :disabled="aiSaving || !aiForm.researchEnabled" data-ai-research-max-attempts>
+                <option v-for="n in 5" :key="n" :value="String(n)">{{ n }} 次</option>
+              </select>
+              <span class="form-hint">默认 3；首次失败后按间隔自动重跑，连续失败达到上限即停止并发送邮件通知。</span>
+            </label>
+            <label class="form-field">
+              <span class="form-label">重试间隔（分钟）</span>
+              <input
+                v-model="aiForm.researchRetryDelay"
+                class="form-input"
+                type="number"
+                min="1"
+                max="1440"
+                step="1"
+                inputmode="numeric"
+                :disabled="aiSaving || !aiForm.researchEnabled"
+                data-ai-research-retry-delay
+              />
+              <span class="form-hint">默认 15 分钟；每次失败后等待该间隔再重试。</span>
+            </label>
             <label class="form-field form-field--full">
               <span class="form-label">关注方向（可选，每行一个，可带权重）</span>
               <textarea
@@ -1160,8 +1230,52 @@ onMounted(() => {
               <span class="form-hint">最多 12 条；留空则按馆藏重点图书、高频分类与标签自动推导。修改后保存，下个月报生效。</span>
             </label>
           </div>
+          <div class="notify-box" data-ai-notify-box>
+            <div class="section-head" style="margin: 10px 0 6px">
+              <h3 class="section-title" style="font-size: 14px">失败邮件通知</h3>
+              <span class="tag tag--outline">SMTP · .env</span>
+            </div>
+            <div v-if="ai.notify_email_configured" class="notice notice--green" style="margin-bottom: 8px">
+              <Icon name="checkCircle" :size="16" class="notice__icon" />
+              <div class="notice__body">
+                已配置：收件人 <b>{{ ai.notify_email_to.join('、') }}</b>；发件人 {{ ai.notify_email_from }}；SMTP {{ ai.smtp_host }}:{{ ai.smtp_port }}。
+                自动月报连续失败达到重试上限时，会向该收件人发送排查提醒（不含 API Key / 提示词）。
+              </div>
+            </div>
+            <div v-else class="notice notice--warn" style="margin-bottom: 8px">
+              <Icon name="alert" :size="16" class="notice__icon" />
+              <div class="notice__body">
+                当前未配置邮件通知：连续失败达到重试上限后会停止自动重试，并在报告与审计中记录“邮件未发送”，但不会真正外发。
+                请在 <span class="mono">app/backend/.env</span> 配置
+                <span class="mono">SMTP_HOST / SMTP_PORT / SMTP_USERNAME / SMTP_PASSWORD / SMTP_FROM / SMTP_TO</span>
+                （建议使用邮箱授权码/应用专用密码），保存后重启 API 与 worker。
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px">
+              <button
+                type="button"
+                class="btn btn--outline btn--sm"
+                :disabled="notifyTesting || aiSaving"
+                data-ai-notify-test
+                @click="sendNotifyTest"
+              >
+                <span v-if="notifyTesting" class="spinner spinner--sm" aria-hidden="true" />
+                <Icon v-else name="bell" :size="14" />发送测试邮件
+              </button>
+              <span class="form-hint">修改 .env 中的 SMTP 配置后需重启 API 与 worker；测试邮件按钮用于验证授权码与收件地址。</span>
+            </div>
+            <p
+              v-if="notifyTestMessage"
+              class="form-hint"
+              :style="{ color: notifyTestOk ? 'var(--color-green, #12694d)' : 'var(--color-danger, #b42318)', marginTop: '6px' }"
+              data-ai-notify-result
+            >
+              {{ notifyTestMessage }}
+            </p>
+          </div>
           <p class="form-hint" style="margin-top: 8px">
-            自动月报只在所选日期当天、设定时间之后触发；如果当天电脑/worker 未运行，不会在其他日期补跑（避免启动时意外产生费用），可在“发现”页手动生成。
+            自动月报只在所选日期当天、设定时间之后触发；如果当天电脑/worker 未运行，不会在其他日期补跑（避免启动时意外产生费用）。
+            失败时按“重试间隔”自动重跑，连续失败达到“重试上限”后停止并发送邮件通知；重试不受配置日期限制。也可随时在“发现”页手动生成。
           </p>
         </section>
 
