@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="一架书">
+  <rect width="64" height="64" rx="14" fill="#FFFFFF"/>
+  <rect x="13" y="17" width="8" height="31" rx="2" fill="#171B19"/>
+  <rect x="25" y="22" width="8" height="26" rx="2" fill="#171B19"/>
+  <rect x="37" y="19" width="8" height="29" rx="2" fill="#09734F" transform="rotate(9 41 48)"/>
+</svg>

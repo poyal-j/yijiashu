@@ -1,0 +1,32 @@
+{
+  "name": "yijiashu-frontend",
+  "private": true,
+  "version": "1.0.0-p0",
+  "type": "module",
+  "description": "一架书 · 工作室藏书管理 PWA 前端",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "icons": "python scripts/generate-icons.py"
+  },
+  "dependencies": {
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
+    "epubjs": "^0.3.93",
+    "pdfjs-dist": "^6.5.438",
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vue-tsc": "^3.4.2",
+    "workbox-build": "^7.4.1",
+    "workbox-window": "^7.4.1"
+  }
+}

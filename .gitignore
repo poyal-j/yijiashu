@@ -1,0 +1,59 @@
+# ============================================================
+# 一架书 · 公开仓库忽略规则（密钥 / 数据 / 上传 / 备份绝不提交）
+# ============================================================
+
+# ---- 密钥与环境变量（只提交 .env.example）----
+app/backend/.env
+app/backend/.env.*
+!app/backend/.env.example
+# 自建局域网 HTTPS 的 CA/服务器私钥、证书与指纹（每台机器本地生成，不入库）
+app/backend/certs/
+*.pem
+*.key
+
+# ---- 馆藏数据 / 封面上传 / 电子书 / 备份（真实数据，绝不提交）----
+app/backend/data/
+*.sqlite3
+*.sqlite
+*.db
+app/scripts/logs/
+app/scripts/bin/
+app/scripts/工作室图书管理成本清单.xlsx
+
+# ---- 内部运维/验收/交接材料（含真实馆藏、部署信息与截图）----
+# 公开仓库仅保留技术契约与使用说明；其余 app/docs/* 全部忽略。
+app/docs/*
+!app/docs/API-CONTRACT.md
+!app/docs/V1.0-补齐-接口与页面契约.md
+!app/docs/分册独立书目-接口与页面契约.md
+!app/docs/分册独立书目-使用说明.md
+app/README.md
+app/frontend/README.md
+
+# ---- 设计参考 / 旧副本 / 原型 / 临时文件 ----
+reference/
+visual/
+一架书-设计交付/
+.vite/
+tmp/
+app/tmp/
+app/backend/tmp/
+
+# ---- Python ----
+app/backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+
+# ---- Node / PWA 构建产物 ----
+app/frontend/node_modules/
+app/frontend/dist/
+app/frontend/.vite/
+app/frontend/dev-dist/
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

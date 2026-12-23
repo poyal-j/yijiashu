@@ -1,0 +1,186 @@
+# 一架书 · Yijiashu
+
+面向个人 / 小型工作室的私人图书管理系统：**扫码入库 → ISBN 校验与查重 → DeepSeek 联网检索与来源核对 → 自动/人工完善资料 → 上架、借阅前管理、电子书与备份**。
+
+本仓库为 **V1.0** 版本的代码发布：包含 FastAPI 后端、Vue 3 + TypeScript + Vite PWA 前端、Alembic 迁移、测试、部署/运维脚本与技术文档。
+
+> 仓库**不包含**任何真实馆藏数据、数据库、封面上传、电子书文件、备份、真实 API Key、密码/Cookie 密钥或局域网证书。这些内容均由 `.gitignore` 排除；请使用自己的 `.env` 与数据目录运行。
+
+## 功能概览（V1.0）
+
+- **账号与权限**：成员登录 / 退出 / 改密；Argon2id 密码哈希、HttpOnly 会话 Cookie、登录限流、CSRF 校验与同源写保护。
+- **书库**：关键词搜索（书名/作者/出版社/ISBN/分类/标签）、快捷筛选与进一步筛选、封面/列表视图、分册与套装标签、导出当前筛选。
+- **书架与实体册**：书架与层管理（A–Z 书架构、每架 3–5 层）、层内排序与跨层移动、卖出/重新上架/未收藏、层书单抽屉、位置与状态追踪。
+- **扫码入库**：EAN-13/ISBN 校验与查重、异步资料查询任务、DeepSeek 检索 + 服务端来源校验 + 结构化核对、进度轮询、人工复核/编辑、封面获取/手动上传、来源与冲突记录。
+- **手动录入无 ISBN 图书**：不伪造 ISBN、不联网查询；可直接入库或存为未收藏；支持作者角色选择与封面。
+- **分册独立书目（方案 B）**：同 ISBN 的多册书可拆为独立书目（共享 `set_id` 套装），每册独立题名、封面、电子书、状态与架位；支持扫码新增分册、拆分复本为分册、同 ISBN 目标分册选择与套装展示。
+- **彻底删除**：整本删除（实体册、电子书、封面、查询记录、任务关联），需输入确认词；P0 冻结/查询中任务有保护；审计与扫码原始流水保留。
+- **电子书**：PDF/EPUB 上传与 SHA-256 判重、状态管理、补全清单、PDF.js / EPUB.js 在线阅读（鉴权流、Range）。
+- **导入导出**：Excel/CSV 模板、预览与错误行下载、分批提交；书目与实体册导出。
+- **操作记录**：全量写操作审计、书目详情时间线、全局记录、按类别筛选与分页；详情含 ID 复用隔离。
+- **备份与恢复**：每日自动备份、手动备份、下载、`--drill` 恢复演练与恢复（先停写，默认拒绝覆盖）。
+- **PWA 与手机**：可安装 PWA、离线应用外壳（不含 `/api` 数据）、自动更新、局域网 HTTPS（自建本地 CA）、摄像头扫码、移动端底部抽屉/滚动优化。
+- **AI 预算与独立 Key**：首次建库一次性预算 + 月度预算、成本估算、用量记录；图书工具使用**独立** DeepSeek API Key（界面配置或专用环境变量，不读取与 DSH 共用的 `DEEPSEEK_API_KEY`）。
+- **P0 历史验证模块**：P0/A01 验证已归档，生产默认 `P0_VALIDATION_ENABLED=false` 关闭 `/api/p0/*`、P0 页面与入口；相关报告与样本数据不随仓库发布。
+
+## 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 后端 | Python 3.12、FastAPI、SQLAlchemy 2、SQLite（WAL）、Alembic、Pydantic v2、Argon2id、Pillow、httpx、pytest |
+| 前端 | Vue 3、TypeScript、Vite 8、Vue Router、vite-plugin-pwa（Workbox）、PDF.js / EPUB.js |
+| 部署 | Windows 本地运行（Uvicorn + 独立 worker）；局域网 HTTPS 由本地 CA + Node 反向代理提供；可选临时隧道 |
+| 测试 | 后端 304 项 pytest（隔离临时 SQLite）；前端 `vue-tsc` + 构建检查 |
+
+## 目录结构
+
+```text
+app/
+├─ backend/                 # FastAPI 后端
+│  ├─ app/                  # 业务代码（api / services / models / security / worker 等）
+│  ├─ alembic/              # 数据库迁移
+│  ├─ tests/                # pytest（隔离临时库，不使用真实数据）
+│  ├─ scripts/              # 后端备份/恢复脚本
+│  ├─ tools/                # 单次查询 CLI 等工具
+│  ├─ requirements.txt
+│  ├─ alembic.ini / pytest.ini
+│  └─ .env.example          # 环境变量模板（不含真实密钥）
+├─ frontend/                # Vue 3 + TS + Vite PWA
+│  ├─ src/                  # 页面、组件、类型、API 封装
+│  ├─ public/               # 图标与静态资源
+│  ├─ scripts/              # PWA 图标生成
+│  ├─ package.json / pnpm-lock.yaml / vite.config.ts / tsconfig.json
+│  └─ .env.production       # 前端构建变量（VITE_P0_ENABLED=false）
+├─ docs/                    # 公开技术文档（见下）
+├─ scripts/                 # 启动、构建、备份、局域网 HTTPS、隧道脚本
+└─ README.md                # 内部运维手册（含部署细节，不随公开仓库发布）
+一架书-产品设计方案.md       # 产品设计方案（V1.0 功能、数据模型、验收口径）
+```
+
+## 快速开始（Windows 本地）
+
+前置：Python 3.12、Node.js 24（使用 `corepack pnpm`），建议在项目根目录操作。
+
+### 1) 后端
+
+```powershell
+cd app\backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# 编辑 .env：至少修改 SESSION_SECRET、SEED_MEMBER_PASSWORD；
+# 设置 DeepSeek 独立 Key（YIJIASHU_DEEPSEEK_API_KEY，或启动后在界面配置）
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\python.exe -m app.seed
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+需要资料自动查询时，另开一个终端启动 worker：
+
+```powershell
+cd app\backend
+.\.venv\Scripts\python.exe -m app.worker
+```
+
+> 也可使用 `app\scripts\run-api.ps1`（迁移 + 种子 + `--reload`）与 `run-worker.ps1`。  
+> 首次登录使用 `.env` 中 `SEED_MEMBER_PASSWORD` 对应的初始密码；**请立即在「我的 → 账号安全」修改**。`DEV_SHOW_CREDENTIALS` 生产请保持 `false`。
+
+### 2) 前端
+
+```powershell
+cd app\frontend
+corepack pnpm install
+corepack pnpm build      # 输出 dist/，由后端同源托管
+```
+
+开发模式（Vite 代理 `/api` 到 8000）：
+
+```powershell
+corepack pnpm dev --host 127.0.0.1
+```
+
+访问 `http://127.0.0.1:8000`（生产构建）或 Vite 开发地址；手机局域网访问与 HTTPS 见下。
+
+### 3) 测试
+
+```powershell
+cd app\backend
+.\.venv\Scripts\python.exe -m pytest tests -q
+# 预期：304 passed（测试使用隔离临时 SQLite，不触碰 data/library.sqlite3）
+```
+
+前端检查：
+
+```powershell
+cd app\frontend
+corepack pnpm run typecheck
+corepack pnpm build
+```
+
+## 关键配置（`.env`）
+
+| 变量 | 说明 |
+|---|---|
+| `APP_ENV` | `development` / `production`；生产默认不自动建表，需 Alembic 迁移 |
+| `DATA_DIR` | 数据目录（SQLite、封面、电子书、备份）；默认 `./data`，**已被 git 忽略** |
+| `SESSION_SECRET` | 会话签名密钥，务必替换为随机长串（`python -c "import secrets; print(secrets.token_urlsafe(48))"`） |
+| `COOKIE_SECURE` | `auto` / `true` / `false`；HTTPS 下自动 `Secure` |
+| `YIJIASHU_DEEPSEEK_API_KEY` | **图书工具专用** DeepSeek API Key；推荐在界面配置（数据库设置优先），不读取共享的 `DEEPSEEK_API_KEY` |
+| `DEEPSEEK_MODEL` / `DEEPSEEK_BASE_URL` | 模型与接口地址（默认 `deepseek-flash` / `https://api.deepseek.com`） |
+| `DEFAULT_FIRST_BUILD_BUDGET_CNY` / `DEFAULT_MONTHLY_BUDGET_CNY` | 首次建库预算（默认 100）/ 月度预算（默认 10），界面可调；超预算只暂停新的自动查询 |
+| `SEED_MEMBER_PASSWORD` | 初始成员密码（仅开发/首次建库）；生产请设为强密码并尽快修改 |
+| `DEV_SHOW_CREDENTIALS` | 登录页是否显示开发提示；**生产/公网访问必须 `false`** |
+| `P0_VALIDATION_ENABLED` | P0/A01 已归档，默认 `false` 关闭 P0 API、扫码模式与页面 |
+| `BACKUP_ENABLED` / `BACKUP_HOUR` / `BACKUP_DIR` | 自动备份开关、北京时间小时、输出目录 |
+| `EBOOK_MAX_BYTES` / `IMPORT_MAX_BYTES` / `IMPORT_MAX_ROWS` | 电子书、导入文件与行数上限 |
+
+完整变量与默认值见 [`app/backend/.env.example`](app/backend/.env.example)。
+
+### AI API Key 独立配置
+
+本工具与 DSH 等其它应用**不共用** API Key：
+
+- 推荐：登录后进入 **我的 → AI 服务与用量 → 图书工具独立 API Key**，粘贴在 DeepSeek 控制台为图书工具单独创建的 Key，保存后下一个查询任务即生效（无需重启 worker）；界面只显示脱敏结果。
+- 或使用专用环境变量 `YIJIASHU_DEEPSEEK_API_KEY`（改后需重启 API/worker）。优先级：界面配置 > 专用环境变量 > 未配置。
+- 不再读取 `DEEPSEEK_API_KEY`；该变量可继续留给 DSH。明文 Key 不写入 API 响应、日志或审计。
+- 历史用量与估算在「我的 → AI 服务与用量」查看；首次建库预算可调低以封顶。
+
+## 手机访问与局域网 HTTPS
+
+摄像头扫码要求安全上下文（HTTPS）。生产/验收推荐**局域网 HTTPS**（不依赖公网隧道）：
+
+```powershell
+# 1) 生成/更新本机 CA 与服务器证书（写入 app/backend/certs/，已被 git 忽略；自动识别局域网 IP）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File app\scripts\setup_lan_https.ps1
+# 2) API 监听 0.0.0.0:8000（并启动 worker）
+# 3) 启动 HTTPS 反向代理（0.0.0.0:8443 → 127.0.0.1:8000）
+cd app
+node scripts\lan-https-proxy.cjs
+```
+
+- 手机先打开 `http://<PC局域网IP>:8000/lan-https`（CA 安装引导页），下载并安装本地 CA 证书（Android：设置搜索“CA 证书/安装证书”→ CA 证书；iOS：Safari 安装描述文件并在“证书信任设置”完全信任）。
+- 再打开 `https://<PC局域网IP>:8443`（建议 Chrome/系统浏览器；微信内置浏览器可能不信任用户 CA）。
+- CA 有效期 10 年；PC 的局域网 IP 变化时重跑 `setup_lan_https.ps1`（默认复用 CA，手机无需重装）。证书、私钥、指纹文件均不随仓库发布。
+- 备用 HTTP：`http://<PC局域网IP>:8000`（页面可用，但无摄像头扫码/PWA）；PC 本机用 `http://127.0.0.1:8000`。
+- 临时公网隧道脚本在 `app/scripts/start-*.ps1`（可选；免费隧道不稳定，Cloudflare Quick 可能 429）；如使用公网访问请务必保持 `DEV_SHOW_CREDENTIALS=false` 并使用 HTTPS。
+
+## 数据、密钥与安全
+
+- **不提交**：`app/backend/.env*`（除 `.env.example`）、`app/backend/data/`（SQLite、封面、电子书、备份）、`app/backend/certs/`（CA/服务器私钥与证书）、`app/scripts/bin/`、日志、真实验收截图/报告、设计参考与旧副本。
+- 备份 zip 与数据库包含全部馆藏数据和界面保存的 API Key（数据库设置表）；请像保护密码一样保护本机 `data/` 与备份文件，不要上传到公开位置。
+- `.env` 中的 `SESSION_SECRET`、`SEED_MEMBER_PASSWORD` 与 `YIJIASHU_DEEPSEEK_API_KEY` 请使用自己的强随机值；不要在 issue/截图/日志中暴露。
+- 建议仅在可信局域网内运行；如需公网暴露，请放在 HTTPS 反向代理后，开启 `COOKIE_SECURE=true`、关闭 `DEV_SHOW_CREDENTIALS`，并限制访问来源。
+- 发现密钥泄露时：在 DeepSeek 控制台吊销/轮换 Key，在界面更新；修改 `.env` 中 `SESSION_SECRET` 使现有会话失效；更换成员密码。
+
+## 文档
+
+- 产品设计方案：[`一架书-产品设计方案.md`](一架书-产品设计方案.md)
+- API 契约：[`app/docs/API-CONTRACT.md`](app/docs/API-CONTRACT.md)
+- V1.0 补齐接口与页面契约：[`app/docs/V1.0-补齐-接口与页面契约.md`](app/docs/V1.0-补齐-接口与页面契约.md)
+- 分册独立书目：[接口与页面契约](app/docs/分册独立书目-接口与页面契约.md)、[使用说明](app/docs/分册独立书目-使用说明.md)
+- 内部运维手册、验收清单、验收证据、P0 报告、备份演练记录、部署/交接材料保留在本机工作区，不随公开仓库发布（其中包含真实馆藏数据与部署信息）。
+
+## 版本与许可
+
+- 版本：**V1.0**（含分册独立书目、彻底删除、电子书、导入导出、备份恢复、PWA/局域网 HTTPS、独立 AI Key、移动端修复等）。
+- 仓库暂未附带开源许可证；如计划开源，请补充 `LICENSE` 并确认第三方依赖许可。
