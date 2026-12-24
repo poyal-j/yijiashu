@@ -35,7 +35,7 @@
 | 后端 | Python 3.12、FastAPI、SQLAlchemy 2、SQLite（WAL）、Alembic、Pydantic v2、Argon2id、Pillow、httpx、pytest |
 | 前端 | Vue 3、TypeScript、Vite 8、Vue Router、vite-plugin-pwa（Workbox）、PDF.js / EPUB.js |
 | 部署 | Windows 本地运行（Uvicorn + 独立 worker）；局域网 HTTPS 由本地 CA + Node 反向代理提供；可选临时隧道 |
-| 测试 | 后端 322 项 pytest（隔离临时 SQLite）；前端 `vue-tsc` + 构建检查 |
+| 测试 | 后端 323 项 pytest（隔离临时 SQLite）；前端 `vue-tsc` + 构建检查 |
 
 ## 目录结构
 
@@ -111,7 +111,7 @@ corepack pnpm dev --host 127.0.0.1
 ```powershell
 cd app\backend
 .\.venv\Scripts\python.exe -m pytest tests -q
-# 预期：322 passed（测试使用隔离临时 SQLite，不触碰 data/library.sqlite3）
+# 预期：323 passed（测试使用隔离临时 SQLite，不触碰 data/library.sqlite3）
 ```
 
 前端检查：

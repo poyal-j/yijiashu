@@ -1019,3 +1019,20 @@ def test_wishlist_convert_links_existing_isbn_edition_and_adds_copy(auth_client,
     assert r2.status_code == 200, r2.text
     assert r2.json()["linked_existing"] is True and r2.json()["copy"] is None
     assert len(db.scalars(select(Copy).where(Copy.edition_id == existing2_id)).all()) == copies_before
+
+
+def test_focus_terms_ignore_generic_categories_and_tags():
+    """关注方向/候补池匹配忽略“其他、综合类、教材、标准”等过宽项，避免候补池被无区分度书目占满。"""
+    terms = discover_service._focus_terms(
+        [
+            "其他（125 本）",
+            "综合类（86 本）",
+            "医院管理（108 本）",
+            "高频标签：教材、标准、医院评审、医疗质量",
+            "教材",
+            "标准",
+            "医疗政策:5",
+        ]
+    )
+    assert terms == ["医院管理", "医院评审", "医疗质量", "医疗政策"]
+    assert "其他" not in terms and "综合类" not in terms and "教材" not in terms and "标准" not in terms

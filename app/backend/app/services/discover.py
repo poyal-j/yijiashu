@@ -72,6 +72,23 @@ SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 PROMPT_VERSION = "monthly_research_v1"
 MAX_RECOMMENDATIONS = 20
 MAX_KEY_CANDIDATES = 5
+# 关注方向/候补池匹配时忽略过于宽泛、无区分度的分类与标签（否则“其他/综合类/教材”会占满候补池）
+GENERIC_FOCUS_TERMS = {
+    "其他",
+    "其他类",
+    "综合",
+    "综合类",
+    "综合图书",
+    "未分类",
+    "教材",
+    "标准",
+    "图书",
+    "书籍",
+    "读物",
+    "考试",
+    "习题",
+    "其他版本",
+}
 RECOMMENDATION_TYPES = set(RESEARCH_TYPE_ORDER)
 REPORT_STATUS_LABELS = {
     RESEARCH_REPORT_RUNNING: "生成中",
@@ -954,6 +971,8 @@ def _focus_terms(focuses: list[str]) -> list[str]:
             parts = [text]
         for part in parts:
             term = part.strip().lstrip("#")
+            if term in GENERIC_FOCUS_TERMS:
+                continue
             if len(term) >= 2 and term not in terms:
                 terms.append(term)
     return terms
@@ -1159,6 +1178,26 @@ def _catalog_context(db: Session, now: datetime) -> dict:
         # 上次成功运行前 14 天开始；但不早于 6 个月前且不晚于本次
         candidate_start = _as_utc(prev.finished_at) - timedelta(days=14)
         window_start = max(window_end - timedelta(days=180), min(candidate_start, window_end))
+    # 默认推导的关注方向去掉“其他/综合类/教材/标准”等过宽项，避免候补池被无区分度书目占满；
+    # 若过滤后为空，后续仍有高频标签/重点图书项可用。
+    if not focuses:
+        filtered: list[str] = []
+        for label in derived_focuses:
+            if label.startswith("重点图书："):
+                filtered.append(label)
+                continue
+            matched = re.match(r"^(.*?)（\d+ 本）$", label)
+            name = matched.group(1) if matched else label
+            if name in GENERIC_FOCUS_TERMS:
+                continue
+            if label.startswith("高频标签："):
+                tags_part = label.split("：", 1)[1]
+                kept = [tag for tag in re.split(r"[、,，;；]+", tags_part) if tag.strip() and tag.strip() not in GENERIC_FOCUS_TERMS]
+                if kept:
+                    filtered.append("高频标签：" + "、".join(kept))
+                continue
+            filtered.append(label)
+        derived_focuses = filtered or derived_focuses
     effective_focuses = focuses if focuses else derived_focuses
     candidate_pool = _build_key_candidate_pool(editions, key_books, effective_focuses)
     return {
