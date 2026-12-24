@@ -135,6 +135,7 @@ corepack pnpm build
 | `DEFAULT_FIRST_BUILD_BUDGET_CNY` / `DEFAULT_MONTHLY_BUDGET_CNY` | 首次建库预算（默认 100）/ 月度预算（默认 10），界面可调；超预算只暂停新的自动查询 |
 | `SEED_MEMBER_PASSWORD` | 初始成员密码（仅开发/首次建库）；生产请设为强密码并尽快修改 |
 | `DEV_SHOW_CREDENTIALS` | 登录页是否显示开发提示；**生产/公网访问必须 `false`** |
+| `AUTO_SEED` | 启动 API 时是否自动执行种子；默认 `false`。首次安装请显式运行 `python -m app.seed`（或临时设 `true`）；**已有书架的库不会补齐/重建用户删除的书架或层** |
 | `P0_VALIDATION_ENABLED` | P0/A01 已归档，默认 `false` 关闭 P0 API、扫码模式与页面 |
 | `BACKUP_ENABLED` / `BACKUP_HOUR` / `BACKUP_DIR` | 自动备份开关、北京时间小时、输出目录 |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_TO` | 自动月报连续失败邮件通知；支持 SSL(465) / STARTTLS(587)；建议使用授权码；未配置时只记录“邮件未发送”。详见 V1.1 使用说明 |

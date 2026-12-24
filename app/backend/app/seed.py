@@ -1,7 +1,8 @@
-"""初始化种子数据（幂等）。
+"""初始化种子数据（幂等；不会恢复用户已删除的书架/层）。
 
 - 3 个成员账号（权限一致；不开放注册）
-- A～E 书架的 5 层（A01～E05）
+- **仅当数据库尚无任何书架（首次初始化）时**创建 A～E 书架及 A01～E05 五层；
+  已有书架的库不会补齐或重建被用户删除的书架/层（避免重启时“已删层又出现”）；
 - 14 个一级分类及全部二级分类
 - 种子标签
 - 默认 AI 设置（预算、查询模式）
@@ -52,21 +53,25 @@ def seed_all(db: Session | None = None) -> dict:
                 created["users"] += 1
         db.flush()
 
-        # 书架与层
-        for s_idx, code in enumerate(SHELF_CODES, start=1):
-            shelf = db.scalar(select(Shelf).where(Shelf.code == code))
-            if shelf is None:
-                shelf = Shelf(code=code, name=f"{code} 号书架", sort_order=s_idx)
-                db.add(shelf)
-                db.flush()
-                created["shelves"] += 1
-            for level_no in range(1, LEVELS_PER_SHELF + 1):
-                lv_code = f"{code}{level_no:02d}"
-                lv = db.scalar(select(ShelfLevel).where(ShelfLevel.code == lv_code))
-                if lv is None:
-                    db.add(ShelfLevel(shelf_id=shelf.id, level_no=level_no, code=lv_code))
-                    created["levels"] += 1
-        db.flush()
+        # 书架与层：只在全新库（尚无任何书架）时初始化 A～E + 5 层。
+        # 关键：已有书架的库绝不补齐/重建缺失层——用户可能有意删除了某些层或整个书架；
+        # 旧实现每次 seed 都把 A01～E05 缺的层补回来，导致 API 重启后“已删层重新出现”。
+        existing_shelf = db.scalar(select(Shelf.id).limit(1))
+        if existing_shelf is None:
+            for s_idx, code in enumerate(SHELF_CODES, start=1):
+                shelf = db.scalar(select(Shelf).where(Shelf.code == code))
+                if shelf is None:
+                    shelf = Shelf(code=code, name=f"{code} 号书架", sort_order=s_idx)
+                    db.add(shelf)
+                    db.flush()
+                    created["shelves"] += 1
+                for level_no in range(1, LEVELS_PER_SHELF + 1):
+                    lv_code = f"{code}{level_no:02d}"
+                    lv = db.scalar(select(ShelfLevel).where(ShelfLevel.code == lv_code))
+                    if lv is None:
+                        db.add(ShelfLevel(shelf_id=shelf.id, level_no=level_no, code=lv_code))
+                        created["levels"] += 1
+            db.flush()
 
         # 分类（两级）
         for idx, (l1_name, l2_list) in enumerate(TAXONOMY, start=1):

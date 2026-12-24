@@ -109,7 +109,9 @@ async def lifespan(app: FastAPI):
     # 本地/测试环境自动建表；生产环境使用 Alembic 迁移（alembic upgrade head）
     if not settings.is_production or os.getenv("AUTO_CREATE_SCHEMA", "0") == "1":
         Base.metadata.create_all(engine)
-    if os.getenv("AUTO_SEED", "true").strip().lower() not in {"0", "false", "no", "off"}:
+    # 自动种子默认关闭：启动 API 不再隐式写库。首次安装请显式运行 `python -m app.seed`
+    # （或临时设置 AUTO_SEED=true）；且 seed_all 本身也不会恢复用户已删除的书架/层。
+    if os.getenv("AUTO_SEED", "false").strip().lower() in {"1", "true", "yes", "on"}:
         try:
             from .seed import seed_all
 
