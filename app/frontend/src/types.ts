@@ -540,6 +540,9 @@ export interface ScanEntryResponse {
   job: JobSummary | null
   p0_sample: P0SampleListItem | null
   budget_paused: boolean
+  /** V1.1 杂志支持：977 期刊条码（入库但不自动发起 AI 查询） */
+  serial_barcode?: boolean
+  lookup_skipped?: boolean
 }
 
 export interface AddCopyPayload {

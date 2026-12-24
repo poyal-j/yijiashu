@@ -1,10 +1,13 @@
-"""ISBN / EAN-13 校验与归一化（设计方案 5.5.2）。
+"""ISBN / EAN-13 / 期刊条码校验与归一化（设计方案 5.5.2 + V1.1 杂志支持）。
 
 规则：
-- 只接受图书条码：978 / 979 开头的 EAN-13，校验校验位；
+- 接受图书条码 978 / 979 开头的 EAN-13，以及期刊/杂志条码 977 开头的 EAN-13（ISSN 条码），
+  统一校验 EAN-13 校验位；
+- 977 期刊条码存入 `isbn13` 字段（长度 13，便于查重/展示），不转换 ISBN-10（isbn10=None）；
+  业务层通过 `is_serial_barcode()` 识别，且不会为 977 自动创建 AI 资料查询任务；
 - ISBN-10 可转换为 ISBN-13 后校验；
 - 去掉连字符、空格等分隔符；保留原始输入由调用方写入 raw_isbn；
-- 非图书条码、校验位错误、无法识别时返回明确错误，不创建记录。
+- 非图书/期刊条码、校验位错误、无法识别时返回明确错误，不创建记录。
 """
 from __future__ import annotations
 
@@ -62,6 +65,12 @@ def isbn13_to_isbn10(isbn13: str) -> str | None:
     return body + check
 
 
+def is_serial_barcode(value: str | None) -> bool:
+    """是否为 977 开头的期刊/杂志 EAN-13 条码（ISSN 条码，不是图书 ISBN）。"""
+    s = clean_isbn(value)
+    return len(s) == 13 and s.isdigit() and s.startswith("977")
+
+
 def ean13_check_digit(first12: str) -> str:
     if len(first12) != 12 or not first12.isdigit():
         raise ValueError("EAN-13 前 12 位必须为数字")
@@ -70,7 +79,7 @@ def ean13_check_digit(first12: str) -> str:
 
 
 def validate_isbn(raw: str | None) -> IsbnValidation:
-    """校验并归一化输入。支持 EAN-13（978/979）、ISBN-13 与 ISBN-10。"""
+    """校验并归一化输入。支持 EAN-13（978/979 图书、977 期刊条码）、ISBN-13 与 ISBN-10。"""
     original = "" if raw is None else str(raw).strip()
     s = clean_isbn(raw)
     raw_keep = original if original else s
@@ -101,12 +110,12 @@ def validate_isbn(raw: str | None) -> IsbnValidation:
             return IsbnValidation(
                 False, raw_keep, error_code="INVALID_ISBN", error_message="条码包含非数字字符，无法识别为图书 ISBN"
             )
-        if not (s.startswith("978") or s.startswith("979")):
+        if not (s.startswith("978") or s.startswith("979") or s.startswith("977")):
             return IsbnValidation(
                 False,
                 raw_keep,
                 error_code="NOT_BOOK_BARCODE",
-                error_message="这不是图书条码（图书 ISBN 以 978 或 979 开头）",
+                error_message="这不是图书/期刊条码（应以 978、979 图书 ISBN 或 977 期刊条码开头）",
             )
         expected = ean13_check_digit(s[:12])
         if s[12] != expected:
@@ -114,7 +123,7 @@ def validate_isbn(raw: str | None) -> IsbnValidation:
                 False,
                 raw_keep,
                 error_code="INVALID_ISBN",
-                error_message="ISBN 校验位不正确，请重新对准条码扫描",
+                error_message="ISBN/期刊条码校验位不正确，请重新对准条码扫描",
             )
         return IsbnValidation(
             True,

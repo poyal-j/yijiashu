@@ -146,7 +146,7 @@ def _isbn_digits(value: Any) -> str:
 
 def _valid_isbn13(value: str) -> str | None:
     digits = _isbn_digits(value)
-    if len(digits) != 13 or not digits.isdigit() or not digits.startswith(("978", "979")):
+    if len(digits) != 13 or not digits.isdigit() or not digits.startswith(("978", "979", "977")):
         return None
     total = sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(digits[:12]))
     check = (10 - total % 10) % 10

@@ -137,6 +137,10 @@ const lastJobFailed = computed(() => {
 
 // 无 ISBN 图书：手动录入，不参与联网查询；展示与操作需区别于扫码书目
 const isNoIsbn = computed(() => Boolean(edition.value) && !edition.value?.isbn13)
+// V1.1 杂志支持：977 期刊/杂志条码可直接入库，但不自动联网查询（需手动完善资料）
+const isSerialIsbn = computed(() => Boolean(edition.value?.isbn13?.startsWith('977')))
+const canLookup = computed(() => !isNoIsbn.value && !isSerialIsbn.value)
+const isbnFieldLabel = computed(() => (isSerialIsbn.value ? '期刊条码' : 'ISBN'))
 
 async function settleAfterJob(job: JobSummary): Promise<void> {
   stopPolling()
@@ -339,6 +343,10 @@ function openRefreshConfirm(): void {
   if (!edition.value || isQuerying.value || refreshing.value) return
   if (isNoIsbn.value) {
     showToast('无 ISBN 图书不支持联网查询，请直接编辑资料', 'info')
+    return
+  }
+  if (isSerialIsbn.value) {
+    showToast('期刊/杂志条码（977）不支持自动联网查询，请直接编辑资料', 'info')
     return
   }
   refreshError.value = ''
@@ -1151,6 +1159,7 @@ onBeforeUnmount(() => {
               <Icon name="star" :size="11" filled />重点图书
             </span>
             <span v-if="isNoIsbn" class="tag tag--outline">无 ISBN · 手动录入</span>
+            <span v-if="isSerialIsbn" class="tag tag--outline">期刊 / 杂志（977）</span>
             <span v-if="edition.manual_fields?.length" class="tag tag--outline">含人工修改</span>
           </div>
           <h2 class="detail-title">{{ edition.title || '书名待补充' }}</h2>
@@ -1237,6 +1246,12 @@ onBeforeUnmount(() => {
             <span class="notice__title">无 ISBN 图书（手动录入）</span>：不参与联网查询；可点击「编辑资料」补充信息，或点击封面下方「更换封面」拍照/上传封面。
           </div>
         </div>
+        <div v-if="isSerialIsbn" class="notice notice--mist" data-serial-notice>
+          <Icon name="info" :size="16" class="notice__icon" />
+          <div class="notice__body">
+            <span class="notice__title">期刊 / 杂志条码（977）</span>：可正常入库与查重，但不自动联网查询；请点击「编辑资料」补充刊名、期号、出版信息，或上传封面。
+          </div>
+        </div>
         <div v-if="edition.info_status === 'needs_review'" class="notice notice--warn">
           <Icon name="alert" :size="16" class="notice__icon" />
           <div class="notice__body">
@@ -1246,7 +1261,7 @@ onBeforeUnmount(() => {
         <div v-else-if="edition.info_status === 'pending_info'" class="notice notice--warn">
           <Icon name="info" :size="16" class="notice__icon" />
           <div class="notice__body">
-            <span class="notice__title">资料待补充</span>：仍有缺项未填写，可手动编辑补充{{ isNoIsbn ? '' : '，或重新获取资料' }}。
+            <span class="notice__title">资料待补充</span>：仍有缺项未填写，可手动编辑补充{{ canLookup ? '，或重新获取资料' : '' }}。
           </div>
         </div>
         <div v-else-if="edition.info_status === 'not_found'" class="notice notice--mist">
@@ -1289,7 +1304,7 @@ onBeforeUnmount(() => {
         <div v-if="missingLabels.length" class="notice notice--mist">
           <Icon name="info" :size="16" class="notice__icon" />
           <div class="notice__body">
-            <span class="notice__title">资料缺项</span>：{{ missingLabels.join('、') }}。可手动补充{{ isNoIsbn ? '' : '或重新获取资料' }}。
+            <span class="notice__title">资料缺项</span>：{{ missingLabels.join('、') }}。可手动补充{{ canLookup ? '或重新获取资料' : '' }}。
           </div>
         </div>
 
@@ -1319,7 +1334,7 @@ onBeforeUnmount(() => {
           <Icon name="pen" :size="15" />编辑资料
         </button>
         <button
-          v-if="!isNoIsbn"
+          v-if="canLookup"
           type="button"
           class="btn btn--primary btn--sm"
           :disabled="isQuerying || refreshing"
@@ -1584,12 +1599,12 @@ onBeforeUnmount(() => {
         <div v-else class="inline-empty">
           <Icon name="open" :size="22" />
           <p class="inline-empty__title">暂无内容简介</p>
-          <p class="inline-empty__desc">可以点击「编辑资料」手动补充{{ isNoIsbn ? '。' : '，或「重新获取资料」联网查找。' }}</p>
+          <p class="inline-empty__desc">可以点击「编辑资料」手动补充{{ canLookup ? '，或「重新获取资料」联网查找。' : '。' }}</p>
         </div>
 
         <div class="info-list intro-info">
           <div class="info-row">
-            <span class="info-row__label">ISBN</span>
+            <span class="info-row__label">{{ isbnFieldLabel }}</span>
             <span class="info-row__value mono">{{ edition.isbn13 || '无 ISBN（手动录入）' }}</span>
           </div>
           <div v-if="edition.isbn10" class="info-row">
@@ -1633,7 +1648,7 @@ onBeforeUnmount(() => {
         <div v-else class="inline-empty">
           <Icon name="file" :size="22" />
           <p class="inline-empty__title">暂无目录</p>
-          <p class="inline-empty__desc">可点击「编辑资料」手动补充章节{{ isNoIsbn ? '。' : '，或在「出版信息」中查看来源，然后重新获取资料。' }}</p>
+          <p class="inline-empty__desc">可点击「编辑资料」手动补充章节{{ canLookup ? '，或在「出版信息」中查看来源，然后重新获取资料。' : '。' }}</p>
         </div>
       </section>
 
@@ -1736,7 +1751,7 @@ onBeforeUnmount(() => {
           <div v-else class="notice notice--mist">
             <Icon name="info" :size="16" class="notice__icon" />
             <div class="notice__body">
-              {{ isNoIsbn ? '无 ISBN 图书为手动录入，不进行联网检索，因此没有来源记录；可点击「编辑资料」补充。' : '暂无来源记录。未匹配或查询中的书目不会展示来源；重新获取资料后，服务端会写入真实检索来源。' }}
+              {{ isSerialIsbn ? '期刊/杂志条码（977）不自动联网查询，因此没有来源记录；可点击「编辑资料」补充。' : isNoIsbn ? '无 ISBN 图书为手动录入，不进行联网检索，因此没有来源记录；可点击「编辑资料」补充。' : '暂无来源记录。未匹配或查询中的书目不会展示来源；重新获取资料后，服务端会写入真实检索来源。' }}
             </div>
           </div>
 
@@ -1832,7 +1847,7 @@ onBeforeUnmount(() => {
           <Icon name="pen" :size="16" />编辑资料
         </button>
         <button
-          v-if="!isNoIsbn"
+          v-if="canLookup"
           type="button"
           class="btn btn--primary"
           :disabled="isQuerying || refreshing"
@@ -1954,7 +1969,7 @@ onBeforeUnmount(() => {
     <BaseSheet
       :open="editOpen"
       title="编辑资料"
-      :subtitle="edition?.isbn13 ? `ISBN ${edition.isbn13} 不可修改；人工修改的字段不会被后续 AI 回填覆盖` : '无 ISBN · 手动录入；暂无联网回填，保存后仅更新本馆书目资料'"
+      :subtitle="edition?.isbn13 ? (isSerialIsbn ? `期刊条码 ${edition.isbn13} 不可修改；977 期刊条码不自动联网查询，保存后仅更新本馆书目资料` : `ISBN ${edition.isbn13} 不可修改；人工修改的字段不会被后续 AI 回填覆盖`) : '无 ISBN · 手动录入；暂无联网回填，保存后仅更新本馆书目资料'"
       size="lg"
       :dismissible="!editSaving"
       @close="closeEdit"

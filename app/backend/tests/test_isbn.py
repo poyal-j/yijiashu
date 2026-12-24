@@ -1,4 +1,4 @@
-from app.services.isbn import validate_isbn
+from app.services.isbn import is_serial_barcode, validate_isbn
 
 
 def test_valid_ean13():
@@ -41,6 +41,23 @@ def test_non_book_ean13_rejected():
     r = validate_isbn("6901234567892")
     assert not r.valid
     assert r.error_code == "NOT_BOOK_BARCODE"
+
+
+def test_977_periodical_barcode_accepted():
+    # 977 + ISSN(7 位) + 期号(2 位) + EAN-13 校验位
+    r = validate_isbn("9771000123457")
+    assert r.valid and r.isbn13 == "9771000123457"
+    assert r.isbn10 is None
+    assert r.raw_isbn == "9771000123457"
+    assert is_serial_barcode(r.isbn13) is True
+    assert is_serial_barcode("9787117363310") is False
+
+
+def test_977_periodical_bad_check_digit_rejected():
+    r = validate_isbn("9771000123458")
+    assert not r.valid
+    assert r.error_code == "INVALID_ISBN"
+    assert "校验位" in (r.error_message or "")
 
 
 def test_short_or_empty():

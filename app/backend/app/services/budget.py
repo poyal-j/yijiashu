@@ -277,6 +277,10 @@ def enqueue_lookup_job(
     if existing is not None:
         return existing, False, False
 
+    # 977 期刊/杂志条码不做 AI 资料查询（由扫码/导入/手动刷新等入口直接入库待补充）
+    if edition.isbn13 and edition.isbn13.startswith("977"):
+        return None, False, False
+
     if not is_lookup_budget_available(db):
         return None, False, True
 

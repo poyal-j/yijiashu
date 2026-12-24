@@ -47,6 +47,7 @@ from .budget import (
     latest_job_for_edition,
 )
 from .cover import CoverFetchError, save_manual_cover
+from .isbn import is_serial_barcode
 from .p0 import mark_manual_edit_on_samples, reset_samples_for_refresh, snapshot_linked_samples
 from .rules import (
     authors_from_list,
@@ -781,6 +782,13 @@ def refresh_edition(
             "NO_ISBN",
             "无 ISBN 图书不支持联网查询，请直接编辑资料补充（可上传/拍摄封面）",
             {"edition_id": edition.id},
+        )
+    if is_serial_barcode(edition.isbn13):
+        raise AppError(
+            422,
+            "SERIAL_NO_LOOKUP",
+            "期刊/杂志条码（977 开头）不支持自动联网查询，请直接编辑资料补充刊名、期号、封面等信息",
+            {"edition_id": edition.id, "isbn13": edition.isbn13},
         )
     existing = active_job_for_edition(db, edition.id)
     if existing is not None:

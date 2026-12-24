@@ -394,8 +394,8 @@ const manualSubtitle = computed(() => {
 const manualModeHint = computed(() => {
   if (isP0.value) return '提交为 P0 样本：不创建实体册、不占架位；同一批次同一 ISBN 只保留一条样本。'
   if (activeNormalTab.value === 'quick') return '仅查询本地书库，不产生费用、不调用 AI；未命中时可转入新增图书。'
-  if (activeNormalTab.value === 'add') return '先校验 ISBN 并本地查重；未命中时确认位置后创建书目与实体册。'
-  return '支持 ISBN-13 / ISBN-10，连字符与空格会自动忽略；提交后立即入队查询资料，不阻塞后续扫码。'
+  if (activeNormalTab.value === 'add') return '先校验 ISBN / 期刊条码并本地查重；未命中时确认位置后创建书目与实体册；977 期刊条码入库后不自动查询资料。'
+  return '支持 ISBN-13 / ISBN-10 与 977 开头的期刊/杂志条码，连字符与空格会自动忽略；图书 ISBN 入队查询资料，977 期刊条码直接入库待补充、不自动查询。'
 })
 
 const manualSubmitLabel = computed(() => {
@@ -1458,6 +1458,7 @@ async function syncOfflineQueue(manual = false): Promise<void> {
   let ok = 0
   let failed = 0
   let duplicates = 0
+  let serials = 0
   const errors: string[] = []
   try {
     for (const item of items) {
@@ -1470,6 +1471,7 @@ async function syncOfflineQueue(manual = false): Promise<void> {
         const record = makeRecord(response, 'continuous', item.raw_barcode, item.client_uuid, null)
         recordsByMode.continuous.unshift(record)
         if (response.duplicate) duplicates += 1
+        if (response.serial_barcode) serials += 1
         for (const sid of [item.session_id, sessions.continuous?.id]) {
           if (sid) pendingUuids.delete(`${sid}:${item.raw_barcode}`)
         }
@@ -1508,10 +1510,10 @@ async function syncOfflineQueue(manual = false): Promise<void> {
     refreshOfflineQueue()
   }
   if (ok > 0) {
-    offlineSyncMessage.value = `已同步 ${ok} 条${duplicates ? `（其中 ${duplicates} 条为已收藏重复提示）` : ''}${failed ? `，失败 ${failed} 条` : ''}`
+    offlineSyncMessage.value = `已同步 ${ok} 条${duplicates ? `（其中 ${duplicates} 条为已收藏重复提示）` : ''}${serials ? `（其中 ${serials} 条为期刊条码，未自动查询）` : ''}${failed ? `，失败 ${failed} 条` : ''}`
     scanNotice.value = {
       tone: errors.length && failed ? 'warn' : 'info',
-      message: `离线扫码同步完成：成功 ${ok} 条${duplicates ? `（重复 ${duplicates} 条）` : ''}${failed ? `；失败 ${failed} 条（已保留失败记录，可手动重新扫码）` : ''}。`,
+      message: `离线扫码同步完成：成功 ${ok} 条${duplicates ? `（重复 ${duplicates} 条）` : ''}${serials ? `；${serials} 条为期刊/杂志条码（977），已入库但未自动查询，请手动完善资料` : ''}${failed ? `；失败 ${failed} 条（已保留失败记录，可手动重新扫码）` : ''}。`,
     }
     showToast(`离线记录已同步 ${ok} 条`, 'success')
   }
@@ -1673,7 +1675,15 @@ async function submitEntryFlow(raw: string, source: FlowSource): Promise<boolean
     openDuplicateNormal(response.edition, record)
   }
 
-  if (response.budget_paused) {
+  if (response.serial_barcode) {
+    scanNotice.value = {
+      tone: 'info',
+      message: response.duplicate
+        ? '期刊/杂志条码（977）：书库已有记录，不自动联网查询；可在详情页手动完善刊名、期号、封面等资料。'
+        : '期刊/杂志条码（977）：已入库但未自动联网查询；请在详情页手动完善刊名、期号、封面等资料。',
+    }
+    showToast(response.duplicate ? '已收藏的期刊条码（不自动查询）' : '已入库（期刊条码，不自动查询资料）', 'info', 3600)
+  } else if (response.budget_paused) {
     scanNotice.value = {
       tone: 'warn',
       message: '首次建库预算已用尽：已入库但未开始资料查询；可在「我的」中提高预算后，到详情页重新获取资料。',
@@ -1734,7 +1744,13 @@ async function confirmAddBook(): Promise<void> {
     addConfirmResult.value = null
     addConfirmError.value = ''
     playScanFeedback()
-    if (response.budget_paused) {
+    if (response.serial_barcode) {
+      scanNotice.value = {
+        tone: 'info',
+        message: '期刊/杂志条码（977）：已入库但未自动联网查询；请在详情页手动完善刊名、期号、封面等资料。',
+      }
+      showToast('已入库（期刊条码，不自动查询资料）', 'info', 3600)
+    } else if (response.budget_paused) {
       scanNotice.value = {
         tone: 'warn',
         message: '首次建库预算已用尽：已入库但未开始资料查询；可在「我的」中提高预算后，到详情页重新获取资料。',
@@ -2577,7 +2593,7 @@ onBeforeUnmount(() => {
           :can-emit="canEmit"
           :paused-hint="pausedHint"
           :manual-label="fallbackManualLabel"
-          :manual-placeholder="'输入书背 ISBN，如 9787117363310'"
+          :manual-placeholder="'输入书背 ISBN / 期刊条码，如 9787117363310 或 977…'"
           :manual-hint="manualModeHint"
           :manual-busy="busy"
           :manual-error="fallbackError"
@@ -2810,7 +2826,7 @@ onBeforeUnmount(() => {
     <!-- 手动输入 -->
     <BaseSheet
       :open="manualOpen"
-      title="手动输入 ISBN"
+      title="手动输入 ISBN / 期刊条码"
       :subtitle="manualSubtitle"
       size="sm"
       :dismissible="!busy"
@@ -2828,9 +2844,9 @@ onBeforeUnmount(() => {
             autocapitalize="characters"
             autocomplete="off"
             spellcheck="false"
-            placeholder="如 9787117363310 或 7117363310"
+            placeholder="如 9787117363310、977…期刊条码 或 7117363310"
             :disabled="busy"
-            aria-label="ISBN 或书背条码"
+            aria-label="ISBN 或期刊条码"
           />
         </label>
         <p class="form-hint">{{ manualModeHint }}</p>

@@ -49,7 +49,7 @@ from ..models import (
 )
 from .audit import record_audit
 from .budget import active_job_for_edition, enqueue_lookup_job, latest_job_for_edition
-from .isbn import validate_isbn
+from .isbn import is_serial_barcode, validate_isbn
 from .p0 import batch_mode, ensure_p0_sample, sample_item_by_id
 from .rules import compute_missing_fields
 from .serializers import (
@@ -292,6 +292,8 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
         isbn13 = validation.isbn13
         raw = (validation.raw_isbn or payload["raw_barcode"]).strip()
         isbn_payload = {"isbn13": isbn13, "isbn10": validation.isbn10, "raw_isbn": raw}
+        # V1.1 杂志支持：977 开头为期刊/杂志条码（ISSN 条码）；可入库但不自动创建 AI 查询任务
+        serial_barcode = is_serial_barcode(isbn13)
 
         entry = ScanEntry(
             session_id=sess.id,
@@ -335,6 +337,8 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
                     "job": job_dict(job),
                     "p0_sample": None,
                     "budget_paused": False,
+                    "serial_barcode": serial_barcode,
+                    "lookup_skipped": serial_barcode,
                 }
                 stored = _store_response(entry, resp)
                 db.commit()
@@ -344,7 +348,7 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
                 isbn13=isbn13,
                 isbn10=validation.isbn10,
                 raw_isbn=raw,
-                info_status=INFO_QUERYING,
+                info_status=INFO_PENDING if serial_barcode else INFO_QUERYING,
                 language="zh-CN",
             )
             db.add(edition)
@@ -369,11 +373,17 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
             db.add(copy)
             db.flush()
 
-            job, created, budget_paused = enqueue_lookup_job(db, edition, created_by=user.id)
-            if budget_paused:
+            if serial_barcode:
+                # 期刊/杂志条码：直接入库（待补充），不创建 AI 查询任务、不消耗首次建库预算
+                job, created, budget_paused = None, False, False
                 edition.info_status = INFO_PENDING
                 edition.missing_fields_json = compute_missing_fields(edition)
-                edition.version += 1
+            else:
+                job, created, budget_paused = enqueue_lookup_job(db, edition, created_by=user.id)
+                if budget_paused:
+                    edition.info_status = INFO_PENDING
+                    edition.missing_fields_json = compute_missing_fields(edition)
+                    edition.version += 1
             entry.edition_id = edition.id
             entry.copy_id = copy.id
             entry.job_id = job.id if (job is not None and created) else None
@@ -396,6 +406,8 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
                     "entry_id": entry.id,
                     "job_id": entry.job_id,
                     "budget_paused": bool(budget_paused),
+                    "serial_barcode": serial_barcode,
+                    "lookup_skipped": serial_barcode,
                 },
                 request_id=request_id,
             )
@@ -409,6 +421,8 @@ def submit_entry(db: Session, user: User, payload: dict, request_id: str | None 
                 "job": job_dict(job),
                 "p0_sample": None,
                 "budget_paused": bool(budget_paused),
+                "serial_barcode": serial_barcode,
+                "lookup_skipped": serial_barcode,
             }
             stored = _store_response(entry, resp)
             db.commit()

@@ -61,7 +61,7 @@ from .editions import (
     _update_missing,
     list_editions,
 )
-from .isbn import validate_isbn
+from .isbn import is_serial_barcode, validate_isbn
 from .rules import get_authors, normalize_tags
 
 logger = logging.getLogger("yijiashu.data_io")
@@ -1126,7 +1126,8 @@ def _create_isbn_edition(db: Session, plan: _RowPlan, category_id: int | None) -
         raw_isbn=plan.raw_isbn or plan.isbn13,
         title=plan.title or None,
         language="zh-CN",
-        info_status=INFO_QUERYING,
+        # 977 期刊条码不自动联网查询 → 待补充；图书 ISBN 进入查询中
+        info_status=INFO_PENDING if is_serial_barcode(plan.isbn13) else INFO_QUERYING,
         auto_filled=False,
     )
     db.add(edition)
@@ -1181,23 +1182,32 @@ def _commit_row(
     job_id: int | None = None
     job_created = False
     budget_paused = False
+    serial_barcode = False
     if plan.isbn13:
         existing = _find_existing_edition(db, plan.isbn13)
         if existing is not None:
             edition = existing
             action = "appended_copies"
+            serial_barcode = is_serial_barcode(plan.isbn13)
         else:
             edition = _create_isbn_edition(db, plan, category_id)
             action = "created"
-            job, job_created, budget_paused = enqueue_lookup_job(db, edition, created_by=user.id)
-            if job_created and job is not None:
-                job_id = job.id
-            if budget_paused:
-                # 预算暂停：不建查询任务，标为待补充并记录（与扫码入库一致）
+            serial_barcode = is_serial_barcode(plan.isbn13)
+            if serial_barcode:
+                # 期刊/杂志条码（977）：入库待补充，不创建 AI 查询任务
                 edition.info_status = INFO_PENDING
-                edition.version = int(edition.version or 1) + 1
                 _update_missing(edition)
                 db.flush()
+            else:
+                job, job_created, budget_paused = enqueue_lookup_job(db, edition, created_by=user.id)
+                if job_created and job is not None:
+                    job_id = job.id
+                if budget_paused:
+                    # 预算暂停：不建查询任务，标为待补充并记录（与扫码入库一致）
+                    edition.info_status = INFO_PENDING
+                    edition.version = int(edition.version or 1) + 1
+                    _update_missing(edition)
+                    db.flush()
     else:
         edition = _create_manual_import_edition(db, plan, category_id)
         action = "manual_created"
@@ -1235,6 +1245,8 @@ def _commit_row(
     if action == "created":
         after["lookup_job_id"] = job_id
         after["budget_paused"] = bool(budget_paused)
+        after["serial_barcode"] = bool(serial_barcode)
+        after["lookup_skipped"] = bool(serial_barcode)
 
     record_audit(
         db,
@@ -1252,7 +1264,9 @@ def _commit_row(
         message = f"已追加复本 {plan.copies} 册"
     else:
         message = f"已手动入库（无 ISBN）{plan.copies} 册"
-    if budget_paused:
+    if serial_barcode and action == "created":
+        message += "；期刊/杂志条码（977）不自动联网查询，请手动完善资料"
+    elif budget_paused:
         message += "；建库预算已用完，资料查询暂缓（已标记为待补充）"
 
     result = {
@@ -1270,6 +1284,8 @@ def _commit_row(
         "volume_label": plan.volume_label or None,
         "lookup_job_id": job_id,
         "budget_paused": bool(budget_paused),
+        "serial_barcode": bool(serial_barcode),
+        "lookup_skipped": bool(serial_barcode),
         "note": plan.note or None,
         "message": message,
     }
@@ -1279,6 +1295,7 @@ def _commit_row(
         "copies": plan.copies,
         "job_created": bool(job_created and job_id is not None),
         "budget_paused": bool(budget_paused),
+        "serial_barcode": bool(serial_barcode),
     }
     return {"result": result, "info": info}
 
@@ -1573,7 +1590,7 @@ _GUIDE_RULES: tuple[str, ...] = (
 )
 
 _TEMPLATE_GUIDE: tuple[tuple[str, str, str, str], ...] = (
-    ("ISBN", "与书名至少填一项", "10 位或 13 位 ISBN，可带连字符/空格；已有同 ISBN → 追加复本；新 ISBN → 新建书目并自动查询资料。用 Excel 填写时建议将 ISBN 列设为文本格式，避免前导 0 丢失。", "9787117363310（仅示例）"),
+    ("ISBN", "与书名至少填一项", "10 位或 13 位 ISBN（978/979，可带连字符/空格），也支持 977 开头的期刊/杂志条码；已有同条码 → 追加复本；新 ISBN → 新建书目并自动查询资料；977 期刊条码新建书目但不自动查询，请手动完善资料。用 Excel 填写时建议将 ISBN 列设为文本格式，避免前导 0 丢失。", "9787117363310（仅示例）"),
     ("书名", "与 ISBN 至少填一项", "无 ISBN 时必填，按手动无 ISBN 入库（不联网查询）；有 ISBN 时可选填。", "医院评审实务（示例）"),
     ("作者", "选填", "多位作者用“、”或“,”分隔；也可写角色，如“张三 主编；李四 著”。", "张三 主编；李四 著"),
     ("出版社", "选填", "新建书目时写入；已有 ISBN 追加复本时不覆盖原资料。", "示例出版社"),
