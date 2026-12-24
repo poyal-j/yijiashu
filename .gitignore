@@ -60,3 +60,4 @@ app/frontend/dev-dist/
 Thumbs.db
 .idea/
 .vscode/
+!app/docs/V1.2-书架拍照整理-开发方案.md
