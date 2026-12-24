@@ -86,11 +86,14 @@ EDITABLE_EDITION_FIELDS = [
 COPY_ON_SHELF = "on_shelf"
 COPY_SOLD = "sold"
 COPY_UNCOLLECTED = "uncollected"
-COPY_STATUSES = [COPY_ON_SHELF, COPY_SOLD, COPY_UNCOLLECTED]
+# V1.2 整理任务：暂不上架（待定位）——馆藏仍保留，但不在任何层；可在书籍详情重新上架
+COPY_PENDING_LOCATION = "pending_location"
+COPY_STATUSES = [COPY_ON_SHELF, COPY_SOLD, COPY_UNCOLLECTED, COPY_PENDING_LOCATION]
 COPY_STATUS_LABELS = {
     COPY_ON_SHELF: "在书架",
     COPY_SOLD: "已卖出",
     COPY_UNCOLLECTED: "未收藏",
+    COPY_PENDING_LOCATION: "暂不上架（待定位）",
 }
 
 # ---- 电子版状态（设计方案 5.6）----

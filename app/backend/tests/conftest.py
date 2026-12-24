@@ -24,6 +24,8 @@ os.environ["SEED_MEMBER_PASSWORD"] = "test-password-2026"
 os.environ["COOKIE_SECURE"] = "false"
 # 生产 .env 已在 P0 结束后关闭 P0；测试保留 P0 能力以回归历史接口/冻结逻辑
 os.environ["P0_VALIDATION_ENABLED"] = "true"
+# V1.2 书架整理：测试环境开启（生产默认关闭，入口不显示）
+os.environ["REARRANGE_ENABLED"] = "true"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

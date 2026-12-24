@@ -46,6 +46,12 @@ import type {
   P0SamplePatchPayload,
   P0SamplePatchResponse,
   PublicMeta,
+  RearrangeCrop,
+  RearrangeScopePreview,
+  RearrangeSearchResponse,
+  RearrangeStatus,
+  RearrangeTaskDetail,
+  RearrangeTaskListResponse,
   ResearchReportDetail,
   ScanCheckResult,
   ScanEntryPayload,
@@ -881,6 +887,172 @@ export async function decideKeyCandidate(
     `/discover/key-candidates/${candidateId}/decide`,
     { method: 'POST', body: { decision } },
   )
+}
+
+/* ------------------------------ V1.2 书架拍照整理 ------------------------------ */
+
+export async function getRearrangeStatus(): Promise<RearrangeStatus> {
+  return request<RearrangeStatus>('/rearrange/status')
+}
+
+export async function previewRearrangeScope(payload: {
+  scope_type: 'all' | 'shelves' | 'levels'
+  scope?: Record<string, string[]>
+}): Promise<RearrangeScopePreview> {
+  return request<RearrangeScopePreview>('/rearrange/scope-preview', { method: 'POST', body: payload })
+}
+
+export async function getRearrangeTasks(): Promise<RearrangeTaskListResponse> {
+  return request<RearrangeTaskListResponse>('/rearrange/tasks')
+}
+
+export async function createRearrangeTask(payload: {
+  scope_type: 'all' | 'shelves' | 'levels'
+  scope?: Record<string, string[]>
+}): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>('/rearrange/tasks', { method: 'POST', body: payload, timeoutMs: 60000 })
+}
+
+export async function getRearrangeTask(id: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${id}`)
+}
+
+export async function uploadRearrangePhoto(
+  taskId: number,
+  levelCode: string,
+  file: File,
+  crop?: RearrangeCrop | null,
+): Promise<RearrangeTaskDetail> {
+  const body = new FormData()
+  body.append('target_level_code', levelCode)
+  if (crop) body.append('crop', JSON.stringify(crop))
+  body.append('file', file, file.name || 'level.jpg')
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 120000)
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/rearrange/tasks/${taskId}/photos`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'X-Yijiashu-Request': '1' },
+      body,
+      signal: controller.signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError(0, 'TIMEOUT', '照片上传超时，请稍后重试')
+    }
+    throw new ApiError(0, 'NETWORK_ERROR', '网络连接失败，请检查网络后重试')
+  } finally {
+    window.clearTimeout(timer)
+  }
+  if (!response.ok) {
+    const apiError = await parseErrorResponse(response)
+    if (response.status === 401) notifyUnauthorized()
+    throw apiError
+  }
+  return (await response.json()) as RearrangeTaskDetail
+}
+
+export async function updateRearrangePhoto(
+  taskId: number,
+  photoId: number,
+  payload: { crop?: RearrangeCrop | null; sequence?: number },
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/photos/${photoId}`, {
+    method: 'PATCH',
+    body: payload,
+    timeoutMs: 60000,
+  })
+}
+
+export async function deleteRearrangePhoto(taskId: number, photoId: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/photos/${photoId}`, { method: 'DELETE' })
+}
+
+export async function recognizeRearrangePhoto(taskId: number, photoId: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/photos/${photoId}/recognize`, {
+    method: 'POST',
+    timeoutMs: 240000,
+  })
+}
+
+export async function searchRearrangeEditions(
+  taskId: number,
+  q: string,
+  mode: 'task' | 'all' = 'all',
+): Promise<RearrangeSearchResponse> {
+  const qs = new URLSearchParams({ q, mode, limit: '25' }).toString()
+  return request<RearrangeSearchResponse>(`/rearrange/tasks/${taskId}/search?${qs}`)
+}
+
+export async function insertRearrangeSlot(
+  taskId: number,
+  payload: { target_level_code: string; position?: number; edition_id?: number | null; copy_id?: number | null },
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/slots`, { method: 'POST', body: payload })
+}
+
+export async function updateRearrangeSlot(
+  taskId: number,
+  slotId: number,
+  payload: {
+    action?: 'delete' | 'nonbook' | 'move'
+    direction?: 'up' | 'down'
+    edition_id?: number | null
+    copy_id?: number | null
+    note?: string
+    spine_text?: string
+  },
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/slots/${slotId}`, { method: 'PATCH', body: payload })
+}
+
+export async function deleteRearrangeSlot(taskId: number, slotId: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/slots/${slotId}`, { method: 'DELETE' })
+}
+
+export async function reorderRearrangeSlots(
+  taskId: number,
+  targetLevelCode: string,
+  slotIds: number[],
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/order`, {
+    method: 'POST',
+    body: { target_level_code: targetLevelCode, slot_ids: slotIds },
+  })
+}
+
+export async function resolveRearrangeMissing(
+  taskId: number,
+  copyId: number,
+  payload:
+    | { action: 'pending_location' | 'sold' | 'clear' }
+    | { action: 'assign'; slot_id?: number; target_level_code?: string },
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/missing/${copyId}/resolve`, {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export async function applyRearrangeTask(
+  taskId: number,
+  payload: { update_level_photos?: boolean } = {},
+): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/apply`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 120000,
+  })
+}
+
+export async function undoRearrangeTask(taskId: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/undo`, { method: 'POST', timeoutMs: 60000 })
+}
+
+export async function cancelRearrangeTask(taskId: number): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/cancel`, { method: 'POST' })
 }
 
 /* ------------------------------ 便捷类型导出 ------------------------------ */

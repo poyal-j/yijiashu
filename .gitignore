@@ -61,3 +61,5 @@ Thumbs.db
 .idea/
 .vscode/
 !app/docs/V1.2-书架拍照整理-开发方案.md
+!app/docs/V1.2-书架拍照整理-使用说明.md
+!app/docs/V1.2-开发进度与测试记录.md

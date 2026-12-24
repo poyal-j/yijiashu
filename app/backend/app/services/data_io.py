@@ -244,6 +244,7 @@ _COPY_STATUS_CN: dict[str, str] = {
     COPY_ON_SHELF: COPY_STATUS_LABELS.get(COPY_ON_SHELF, "在书架"),
     COPY_SOLD: COPY_STATUS_LABELS.get(COPY_SOLD, "已卖出"),
     "uncollected": COPY_STATUS_LABELS.get("uncollected", "未收藏"),
+    "pending_location": COPY_STATUS_LABELS.get("pending_location", "暂不上架（待定位）"),
 }
 _EBOOK_STATUS_CN: dict[str, str] = {
     "have": EBOOK_STATUS_LABELS.get("have", "已有电子版"),

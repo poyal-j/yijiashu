@@ -39,6 +39,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '书架' },
   },
   {
+    path: '/rearrange',
+    name: 'rearrange',
+    component: () => import('./views/RearrangeView.vue'),
+    meta: { title: '整理书架' },
+  },
+  {
     path: '/ebooks',
     name: 'ebooks',
     component: () => import('./views/EbooksView.vue'),

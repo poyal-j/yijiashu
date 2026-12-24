@@ -22,12 +22,14 @@ export const COPY_STATUS_LABEL: Record<string, string> = {
   on_shelf: '在书架',
   sold: '已卖出',
   uncollected: '未收藏',
+  pending_location: '暂不上架（待定位）',
 }
 
 export const COPY_STATUS_TONE: Record<string, PillTone> = {
   on_shelf: 'green',
   sold: 'muted',
   uncollected: 'muted',
+  pending_location: 'warn',
 }
 
 export const SAMPLE_STATUS_TONE: Record<string, PillTone> = {

@@ -74,6 +74,17 @@ ACTION_LABELS: dict[str, str] = {
     "discover.wishlist.convert": "想买转馆藏",
     "discover.key_candidate.decide": "处理重点候选",
     "discover.report.notify": "自动月报失败邮件通知",
+    # 书架拍照整理（V1.2）
+    "shelf.rearrange.create": "开始整理书架",
+    "shelf.rearrange.photo.add": "上传整理照片",
+    "shelf.rearrange.photo.update": "调整整理照片",
+    "shelf.rearrange.photo.delete": "删除整理照片",
+    "shelf.rearrange.recognize": "识别整理照片",
+    "shelf.rearrange.slot.update": "调整整理槽位",
+    "shelf.rearrange.missing.resolve": "处理未找到书籍",
+    "shelf.rearrange.apply": "应用书架整理",
+    "shelf.rearrange.undo": "撤销书架整理",
+    "shelf.rearrange.cancel": "取消整理任务",
     # 其他
     "settings.update": "修改系统设置",
     "settings.ai.update": "修改 AI 服务设置",

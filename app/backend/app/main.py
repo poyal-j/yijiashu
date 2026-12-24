@@ -25,6 +25,7 @@ from .api import (
     jobs,
     meta,
     p0,
+    rearrange,
     scan,
     settings as settings_api,
     shelves,
@@ -147,6 +148,28 @@ async def request_middleware(request: Request, call_next):
                 headers={"X-Request-ID": rid},
             )
 
+    # V1.2 整理任务锁：进行中的整理任务期间，阻止馆藏/书架/导入等写操作；
+    # 只放行登录/退出与整理任务自身接口（任务内操作、取消、应用、撤销）。
+    if request.method in {"POST", "PATCH", "PUT", "DELETE"} and path.startswith("/api"):
+        allowed = path.startswith("/api/rearrange") or path.startswith("/api/auth")
+        if not allowed:
+            try:
+                from .services.rearrange import lock_blocker
+
+                blocker = lock_blocker()
+            except Exception:  # noqa: BLE001 - 锁检查失败不阻塞其他接口
+                blocker = None
+            if blocker is not None:
+                return JSONResponse(
+                    status_code=409,
+                    content=error_payload(
+                        "REARRANGE_LOCKED",
+                        f"整理任务 #{blocker['task_id']}（{blocker.get('scope_label') or '整理中'}）进行中，馆藏写操作已锁定；请先完成或取消整理任务",
+                        blocker,
+                    ),
+                    headers={"X-Request-ID": rid},
+                )
+
     response = await call_next(request)
     response.headers["X-Request-ID"] = rid
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -208,6 +231,7 @@ app.include_router(ebooks.router, prefix="/api")
 app.include_router(data_io.router, prefix="/api")
 app.include_router(discover.router, prefix="/api")
 app.include_router(backups.router, prefix="/api")
+app.include_router(rearrange.router, prefix="/api")
 # P0 验证结束后关闭 P0 专属接口；数据、报告与归档脚本保留，可通过 P0_VALIDATION_ENABLED 重新开启
 if settings.p0_validation_enabled:
     app.include_router(p0.router, prefix="/api")
