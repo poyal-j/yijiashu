@@ -17,6 +17,7 @@ import {
   getShelves,
   insertRearrangeSlot,
   previewRearrangeScope,
+  rebuildRearrangeLevel,
   recognizeRearrangePhoto,
   resolveRearrangeMissing,
   searchRearrangeEditions,
@@ -662,22 +663,68 @@ async function deleteSlot(slot: RearrangeSlot): Promise<void> {
   }
 }
 
-async function insertPlaceholder(levelCode: string): Promise<void> {
+async function insertSlotAndPick(levelCode: string, position: number): Promise<void> {
   if (!task.value || !task.value.can_edit || anyBusy.value) return
   const lv = task.value.levels.find((l) => l.code === levelCode)
   if (!lv?.has_recognized_photo) {
-    showToast('请先给该层上传照片并完成识别，再插入位置', 'info')
+    showToast('请先给该层上传照片并完成识别，再插入书籍', 'info')
     return
   }
+  const id = task.value.id
   actionBusy.value = 'insert-slot'
+  let slotToPick: RearrangeSlot | null = null
   try {
-    const fresh = await insertRearrangeSlot(task.value.id, { target_level_code: levelCode })
-    task.value = fresh
-    selectedLevel.value = levelCode
-    pickDefaultLevel()
-    showToast('已在末尾插入待确认位置，点“选书”指定书目', 'success')
+    const fresh = await insertRearrangeSlot(id, { target_level_code: levelCode, position })
+    if (task.value?.id === id) {
+      task.value = fresh
+      selectedLevel.value = levelCode
+      pickDefaultLevel()
+    }
+    const freshLevel = fresh.levels.find((l) => l.code === levelCode)
+    slotToPick =
+      freshLevel?.slots.find((s) => s.position === position) ??
+      freshLevel?.slots.find((s) => s.source === 'manual' && !s.edition_id) ??
+      null
+    showToast('已插入位置，请选择书目', 'info')
   } catch (err) {
     toastError(err, '插入位置失败')
+  } finally {
+    actionBusy.value = ''
+  }
+  if (slotToPick) openPicker(slotToPick)
+}
+
+function appendSlot(levelCode: string): void {
+  const lv = task.value?.levels.find((l) => l.code === levelCode)
+  if (!lv) return
+  void insertSlotAndPick(levelCode, lv.slots.length + 1)
+}
+
+async function rebuildLevel(): Promise<void> {
+  if (!task.value || !selectedLevelData.value || anyBusy.value) return
+  const code = selectedLevelData.value.code
+  const recognized = selectedLevelData.value.photos.filter((p) => p.status === 'recognized').length
+  if (!recognized) {
+    showToast('该层还没有已识别的照片', 'info')
+    return
+  }
+  if (
+    !window.confirm(
+      '按该层已识别照片重新拼接并去重？不会重新调用 AI 产生费用，但会覆盖本层手工改动（改选/删除/插入/上下移）。',
+    )
+  ) {
+    return
+  }
+  actionBusy.value = 'rebuild-level'
+  try {
+    const fresh = await rebuildRearrangeLevel(task.value.id, code)
+    task.value = fresh
+    selectedLevel.value = code
+    pickDefaultLevel()
+    showToast('已按新规则重新合并本层槽位', 'success')
+    await refreshStatusAndTasks()
+  } catch (err) {
+    toastError(err, '重新合并失败')
   } finally {
     actionBusy.value = ''
   }
@@ -1166,14 +1213,26 @@ onBeforeUnmount(() => {
               <Icon name="spark" :size="15" />识别本层
             </button>
             <button
+              v-if="selectedLevelData.photos.filter((p) => p.status === 'recognized').length > 1"
+              type="button"
+              class="btn btn--ghost btn--sm"
+              data-rebuild-level
+              :disabled="anyBusy"
+              title="按该层已识别照片重新拼接去重（不重新调用 AI；会覆盖本层手工校对）"
+              @click="rebuildLevel"
+            >
+              <Icon name="refresh" :size="14" />重新合并本层
+            </button>
+            <button
               v-if="selectedLevelData.has_recognized_photo"
               type="button"
               class="btn btn--ghost btn--sm"
               data-insert-placeholder
               :disabled="anyBusy"
-              @click="insertPlaceholder(selectedLevelData.code)"
+              title="在末尾插入书籍并选择书目"
+              @click="appendSlot(selectedLevelData.code)"
             >
-              <Icon name="plus" :size="14" />插入待确认位置
+              <Icon name="plus" :size="14" />末尾插入书籍
             </button>
           </div>
         </div>
@@ -1216,6 +1275,21 @@ onBeforeUnmount(() => {
           <p class="inline-empty__desc">拍摄/上传该层照片，并在裁剪界面框出目标层这一排书；只把裁剪图发给识别模型。</p>
         </div>
 
+        <p v-if="selectedLevelData.photos.length > 1" class="hint photo-merge-hint" data-merge-hint>
+          多张近景已按重叠书目自动去重；重叠区以先拍的照片为准。若仍有重复可删除，或点「重新合并本层」。
+        </p>
+        <div v-if="selectedLevelData.has_recognized_photo" class="slot-tools">
+          <span class="hint">薄册/无字书漏认？可在任意行后点＋插入补充书籍，或</span>
+          <button
+            type="button"
+            class="btn btn--outline btn--xs"
+            data-insert-at-start
+            :disabled="anyBusy"
+            @click="insertSlotAndPick(selectedLevelData.code, 1)"
+          >
+            <Icon name="plus" :size="13" />在开头插入
+          </button>
+        </div>
         <div v-if="selectedLevelData.slots.length" class="slot-list" data-slot-list>
           <div
             v-for="row in selectedLevelData.slots"
@@ -1272,6 +1346,17 @@ onBeforeUnmount(() => {
                 <Icon name="search" :size="13" />{{ row.edition ? '改选' : '选书' }}
               </button>
               <div class="slot-ops__row">
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--xs"
+                  title="在此后插入补充书籍"
+                  aria-label="在此后插入补充书籍"
+                  data-slot-insert-after
+                  :disabled="anyBusy"
+                  @click="insertSlotAndPick(selectedLevelData.code, row.position + 1)"
+                >
+                  <Icon name="plus" :size="13" />
+                </button>
                 <button type="button" class="btn btn--ghost btn--xs" title="上移" :disabled="anyBusy || row.position <= 1" @click="moveSlot(row, 'up')">
                   <Icon name="up" :size="13" />
                 </button>
@@ -1284,6 +1369,11 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+        </div>
+        <div v-else-if="selectedLevelData.has_recognized_photo" class="inline-empty">
+          <Icon name="scan" :size="22" />
+          <p class="inline-empty__title">本层识别结果为空</p>
+          <p class="inline-empty__desc">可点击「末尾插入书籍」或上方「在开头插入」手动补充；若照片不清晰，重拍/裁剪后重新识别。</p>
         </div>
         <div v-else-if="selectedLevelData.photos.length" class="inline-empty">
           <Icon name="scan" :size="22" />
@@ -1914,6 +2004,20 @@ onBeforeUnmount(() => {
 }
 .photo-empty {
   margin: 8px 0 4px;
+}
+.photo-merge-hint {
+  margin: 8px 0 6px;
+  line-height: 1.55;
+}
+.slot-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.slot-tools .hint {
+  font-size: 11.5px;
 }
 .slot-list {
   display: flex;

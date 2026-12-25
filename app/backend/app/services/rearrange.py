@@ -15,6 +15,7 @@ import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -896,30 +897,188 @@ def delete_photo(db: Session, user: User, task_id: int, photo_id: int, request_i
 # ---------------------------------------------------------------------------
 # 识别与合并
 # ---------------------------------------------------------------------------
+MAX_MERGE_WINDOW = 30
+
+
+def _norm_match_text(value: Any) -> str:
+    """仅用于跨图去重比对的文本归一化（保留中英文/数字，去标点空白）。"""
+    return re.sub(r"[\s《》【】\[\]（）()〈〉<>“”\"'‘’·•,，。.、;；:：!！?？\-—_/\\…]+", "", str(value or "")).lower()
+
+
+def _text_similarity(a: Any, b: Any) -> float:
+    na, nb = _norm_match_text(a), _norm_match_text(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    if len(na) >= 4 and (na in nb or nb in na):
+        return 0.95
+    return SequenceMatcher(None, na, nb).ratio()
+
+
+def _loose_book_match(a: dict, b: dict) -> bool:
+    """无候选 ID/裁剪残字时的兜底匹配：两张照片的同一本书书脊文字应高度相似。"""
+    ca, cb = a.get("candidate_id"), b.get("candidate_id")
+    if ca is not None and cb is not None:
+        return ca == cb
+    sim = _text_similarity(a.get("spine_text"), b.get("spine_text"))
+    if ca is None and cb is None:
+        return sim >= 0.78
+    # 一侧被裁切/识别为未知：要求更高相似度，避免把相邻的相似书名并掉
+    return sim >= 0.86
+
+
+def _best_alignment(existing: list[dict], incoming: list[dict], *, by_candidate: bool) -> tuple[int, int, int, int, int] | None:
+    """在前一张尾部与后一张头部找最佳重叠对齐，返回 (前图起, 后图起, 前图止, 后图止, 匹配数)。
+
+    以「书」为锚点做同偏移对齐：允许重叠区内某一侧多出未知占位/少认几本（真实拍摄中
+    常见：边界裁切、薄册漏读）；只要连续至少 2 本可信匹配即认为有重叠。by_candidate=True
+    只用候选 ID 匹配（最可靠）；失败后再用书脊文字相似度兜底（处理整段都是未知占位）。
+    """
+    if len(existing) < 2 or len(incoming) < 2:
+        return None
+    tail_start = max(0, len(existing) - MAX_MERGE_WINDOW)
+    tail = existing[tail_start:]
+    head = incoming[:MAX_MERGE_WINDOW]
+    if by_candidate:
+        t_pos = [i for i, b in enumerate(tail) if b.get("candidate_id") is not None]
+        h_pos = [i for i, b in enumerate(head) if b.get("candidate_id") is not None]
+    else:
+        t_pos = list(range(len(tail)))
+        h_pos = list(range(len(head)))
+    if len(t_pos) < 2 or len(h_pos) < 2:
+        return None
+
+    best: tuple[tuple[int, float, int], int, int, int, int, int] | None = None
+    for offset in range(-(len(h_pos) - 1), len(t_pos)):
+        matches: list[tuple[int, int]] = []
+        for hi, h_orig in enumerate(h_pos):
+            ti = hi + offset
+            if ti < 0 or ti >= len(t_pos):
+                continue
+            if by_candidate:
+                ok = tail[t_pos[ti]].get("candidate_id") == head[h_orig].get("candidate_id")
+            else:
+                ok = _loose_book_match(tail[t_pos[ti]], head[h_orig])
+            if ok:
+                matches.append((tail_start + t_pos[ti], h_orig))
+        if len(matches) == 1:
+            # 只有 1 本重合时，仅接受“前一张最后一本 == 后一张第一本”的紧贴边界，
+            # 避免把两张照片里相邻的同版复本/相似书名误并。
+            only_ex, only_in = matches[0]
+            if not (only_ex == len(existing) - 1 and only_in == 0):
+                continue
+        elif len(matches) < 2:
+            continue
+        first_ex, first_in = matches[0]
+        last_ex, last_in = matches[-1]
+        ex_span = last_ex - first_ex + 1
+        in_span = last_in - first_in + 1
+        # 重叠区里允许少量未知/漏读，但匹配密度过低通常是重复书名造成的假重叠
+        density = len(matches) / max(1, ex_span, in_span)
+        if density < 0.5:
+            continue
+        score = (len(matches), density, -max(ex_span, in_span))
+        if best is None or score > best[0]:
+            best = (score, first_ex, first_in, last_ex, last_in, len(matches))
+    if best is None:
+        return None
+    return best[1], best[2], best[3], best[4], best[5]
+
+
 def _merge_overlap(existing: list[dict], incoming: list[dict]) -> int:
-    """返回 incoming 开头需要跳过的重叠数量（0 表示直接追加）。"""
+    """向后兼容旧调用：仅返回后一张开头连续重复的数量（新算法请用 _merge_books）。"""
     if not existing or not incoming:
         return 0
-    def norm(s: str | None) -> str:
-        return re.sub(r"[\s《》【】\[\]（）()〈〉<>“”\"'‘’·•,，。.、;；:：!！?？\-—_/\\]", "", str(s or "")).lower()
-    max_k = min(len(existing), len(incoming), 12)
-    for k in range(max_k, 0, -1):
-        tail = existing[-k:]
-        head = incoming[:k]
-        id_matches = sum(
-            1 for a, b in zip(tail, head)
-            if a.get("candidate_id") is not None and a.get("candidate_id") == b.get("candidate_id")
-        )
-        text_matches = sum(
-            1 for a, b in zip(tail, head)
-            if norm(a.get("spine_text")) and norm(a.get("spine_text")) == norm(b.get("spine_text"))
-        )
-        if k == 1:
-            if id_matches == 1 or text_matches == 1:
-                return 1
-        elif id_matches >= max(1, k - 1) or (id_matches + text_matches) >= k:
+    for k in range(min(len(existing), len(incoming)), 0, -1):
+        if all(
+            (a.get("candidate_id") is not None and a.get("candidate_id") == b.get("candidate_id"))
+            or _loose_book_match(a, b)
+            for a, b in zip(existing[-k:], incoming[:k])
+        ):
             return k
     return 0
+
+
+def _looks_like_split_fragment(book: dict, overlap_same_candidate: list[dict]) -> bool:
+    """判断前一张重叠区末尾多出的同候选条目，是否只是同一册被拆出来的残段。
+
+    典型：同一册被 AI 报成两条（书名一条 + 英文作者/副标题一条，常为 low/medium 置信）。
+    同版第二册通常书脊文字与重叠区里的同一册高度相似，不能仅凭候选 ID 相同就删掉。
+    """
+    spine = book.get("spine_text")
+    if not _norm_match_text(spine):
+        return (book.get("confidence") or "").lower() == "low"
+    best = max((_text_similarity(spine, o.get("spine_text")) for o in overlap_same_candidate), default=0.0)
+    if best >= 0.5:
+        return False
+    confidence = (book.get("confidence") or "").lower()
+    return confidence in {"low", "medium"} or best < 0.30
+
+
+def _merge_books(existing: list[dict], incoming: list[dict]) -> list[dict]:
+    """把同一层下一张照片的识别结果并入已有槽位序列，自动去掉重叠区的重复书。
+
+    去重规则（详见使用说明）：
+    - 先按候选 ID 对齐（至少连续/同偏移 2 本匹配，匹配密度≥0.5）；不足再按书脊文字高度相似兜底；
+    - 重叠区以先拍照片的结果为准，后一张在重叠区内的条目（含边界残字/未知）丢弃；
+    - 前一张在重叠区之后、后一张没认出的「已匹配书」保留（通常是后一张边缘漏读/薄册）；
+    - 前一张重叠区之后的未知占位，若后一张还有新内容则丢弃（多为边缘残字，由后一张接续）；
+    - 后一张重叠区之前多出的未知占位，若前一张在重叠区之前已有内容则丢弃（多为裁切残字）；
+      已匹配的新书会保留在重叠区之前；匹配不足 2 本时不做去重，直接追加（避免把相邻同版复本误并）。
+    """
+    if not existing:
+        return [dict(b) for b in incoming]
+    if not incoming:
+        return list(existing)
+    overlap = _best_alignment(existing, incoming, by_candidate=True)
+    if overlap is None:
+        overlap = _best_alignment(existing, incoming, by_candidate=False)
+    if overlap is None:
+        return existing + [dict(b) for b in incoming]
+    ex_start, in_start, ex_end, in_end, _count = overlap
+    prefix = existing[:ex_start]
+    overlap_part = existing[ex_start : ex_end + 1]
+    trailing = existing[ex_end + 1 :]
+    leading = incoming[:in_start]
+    after = incoming[in_end + 1 :]
+
+    prefix_ids = {b.get("candidate_id") for b in prefix if b.get("candidate_id") is not None}
+    kept_leading: list[dict] = []
+    for b in leading:
+        cid = b.get("candidate_id")
+        if cid is not None:
+            # 后一张重叠区前若出现前一张前面已有过的书目，视为错位/重复，避免重复加入
+            if cid not in prefix_ids:
+                kept_leading.append(dict(b))
+        elif not prefix:
+            # 前一张重叠区前没有内容时，后一张的未知边界可能是真实的新薄册，保留
+            kept_leading.append(dict(b))
+
+    after_ids = {b.get("candidate_id") for b in after if b.get("candidate_id") is not None}
+    # 后一张重叠区内已经包含的书目：前一张在重叠区末尾多出来的同一书目条目，若书脊文字
+    # 明显对不上（典型是“书名 + 英文作者”被拆成两条），按重复片段丢弃；同版第二册文字
+    # 相似则保留，避免误删真实复本。
+    overlap_by_id: dict[int, list[dict]] = defaultdict(list)
+    for b in incoming[in_start : in_end + 1]:
+        cid = b.get("candidate_id")
+        if cid is not None:
+            overlap_by_id[cid].append(b)
+    kept_trailing: list[dict] = []
+    for b in trailing:
+        cid = b.get("candidate_id")
+        if cid is None:
+            # 后一张在重叠区后还有新内容时，前一张边缘的未知残字由后一张接续，避免重复未知占位
+            if not after:
+                kept_trailing.append(b)
+        elif cid in after_ids:
+            continue
+        elif cid in overlap_by_id and _looks_like_split_fragment(b, overlap_by_id[cid]):
+            continue
+        else:
+            kept_trailing.append(b)
+
+    return prefix + kept_leading + overlap_part + kept_trailing + [dict(b) for b in after]
 
 
 def _rebuild_level_slots(db: Session, task: RearrangeTask, level_code: str) -> None:
@@ -930,10 +1089,8 @@ def _rebuild_level_slots(db: Session, task: RearrangeTask, level_code: str) -> N
     ).all()
     merged: list[dict] = []
     for photo in photos:
-        books = list((photo.result_json or {}).get("books") or [])
-        skip = _merge_overlap(merged, books)
-        for b in books[skip:]:
-            merged.append({**b, "photo_id": photo.id})
+        books = [{**b, "photo_id": photo.id} for b in list((photo.result_json or {}).get("books") or [])]
+        merged = _merge_books(merged, books)
     for s in db.scalars(
         select(RearrangeSlot).where(RearrangeSlot.task_id == task.id, RearrangeSlot.target_level_code == level_code)
     ).all():
@@ -959,6 +1116,49 @@ def _rebuild_level_slots(db: Session, task: RearrangeTask, level_code: str) -> N
             )
         )
     db.flush()
+
+
+def rebuild_level_slots(
+    db: Session, user: User, task_id: int, level_code: str, request_id: str | None = None
+) -> dict:
+    """按该层已识别照片重新拼接/去重槽位（不重新调用 AI，会覆盖本层手工校对）。
+
+    用于：识别合并规则升级后修复旧任务、或调整照片顺序/裁剪后人工触发重新合并。
+    """
+    task = _task_or_404_and_editable(db, task_id)
+    code = str(level_code or "").strip().upper()
+    levels = {lv["code"] for lv in _scope_levels(db, task)}
+    if code not in levels:
+        raise AppError(422, "VALIDATION_ERROR", "层位不在本次整理范围内")
+    photos = db.scalars(
+        select(RearrangePhoto)
+        .where(RearrangePhoto.task_id == task.id, RearrangePhoto.target_level_code == code, RearrangePhoto.status == "recognized")
+        .order_by(RearrangePhoto.sequence, RearrangePhoto.id)
+    ).all()
+    if not photos:
+        raise AppError(422, "REARRANGE_NO_RECOGNIZED_PHOTO", "该层还没有已识别的照片，请先识别")
+    before = db.scalar(
+        select(func.count()).select_from(RearrangeSlot).where(RearrangeSlot.task_id == task.id, RearrangeSlot.target_level_code == code)
+    ) or 0
+    _rebuild_level_slots(db, task, code)
+    db.flush()
+    after = db.scalar(
+        select(func.count()).select_from(RearrangeSlot).where(RearrangeSlot.task_id == task.id, RearrangeSlot.target_level_code == code)
+    ) or 0
+    state = reconcile_task(db, task)
+    _refresh_task_status(db, task, state)
+    record_audit(
+        db,
+        user.id,
+        "shelf.rearrange.level.rebuild",
+        "rearrange_task",
+        task.id,
+        after={"target_level_code": code, "photos": [p.id for p in photos], "slots_before": int(before), "slots_after": int(after)},
+        request_id=request_id,
+    )
+    db.commit()
+    db.refresh(task)
+    return task_detail(db, task)
 
 
 def recognize_photo(db: Session, user: User, task_id: int, photo_id: int, request_id: str | None = None) -> dict:

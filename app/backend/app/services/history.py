@@ -80,6 +80,7 @@ ACTION_LABELS: dict[str, str] = {
     "shelf.rearrange.photo.update": "调整整理照片",
     "shelf.rearrange.photo.delete": "删除整理照片",
     "shelf.rearrange.recognize": "识别整理照片",
+    "shelf.rearrange.level.rebuild": "重新合并层位识别",
     "shelf.rearrange.slot.update": "调整整理槽位",
     "shelf.rearrange.missing.resolve": "处理未找到书籍",
     "shelf.rearrange.apply": "应用书架整理",

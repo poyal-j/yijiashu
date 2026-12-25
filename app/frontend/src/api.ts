@@ -977,6 +977,14 @@ export async function recognizeRearrangePhoto(taskId: number, photoId: number): 
   })
 }
 
+/** 按该层已识别照片重新拼接去重（不重新调用 AI；会覆盖本层手工校对）。 */
+export async function rebuildRearrangeLevel(taskId: number, levelCode: string): Promise<RearrangeTaskDetail> {
+  return request<RearrangeTaskDetail>(`/rearrange/tasks/${taskId}/levels/${encodeURIComponent(levelCode)}/rebuild`, {
+    method: 'POST',
+    timeoutMs: 60000,
+  })
+}
+
 export async function searchRearrangeEditions(
   taskId: number,
   q: string,

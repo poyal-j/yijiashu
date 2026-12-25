@@ -111,6 +111,17 @@ def rearrange_photo_image(
     return Response(content=path.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": cache})
 
 
+@router.post("/rearrange/tasks/{task_id}/levels/{level_code}/rebuild")
+def rearrange_rebuild_level(
+    task_id: int,
+    level_code: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    request_id: str = Depends(get_request_id),
+):
+    return service.rebuild_level_slots(db, user, task_id, level_code, request_id=request_id)
+
+
 @router.post("/rearrange/tasks/{task_id}/photos/{photo_id}/recognize")
 def rearrange_recognize_photo(
     task_id: int,
