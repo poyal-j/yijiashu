@@ -1,7 +1,9 @@
 """共享常量：状态、分类、P0 样本类型、价格快照等。"""
 from __future__ import annotations
 
-APP_VERSION = "1.1.0"
+import os
+
+APP_VERSION = "1.2.0"
 
 # ---- 书目信息状态（与设计方案 4.5 对应）----
 INFO_QUERYING = "querying"
@@ -86,11 +88,14 @@ EDITABLE_EDITION_FIELDS = [
 COPY_ON_SHELF = "on_shelf"
 COPY_SOLD = "sold"
 COPY_UNCOLLECTED = "uncollected"
-COPY_STATUSES = [COPY_ON_SHELF, COPY_SOLD, COPY_UNCOLLECTED]
+# V1.2 整理任务：暂不上架（待定位）——馆藏仍保留，但不在任何层；可在书籍详情重新上架
+COPY_PENDING_LOCATION = "pending_location"
+COPY_STATUSES = [COPY_ON_SHELF, COPY_SOLD, COPY_UNCOLLECTED, COPY_PENDING_LOCATION]
 COPY_STATUS_LABELS = {
     COPY_ON_SHELF: "在书架",
     COPY_SOLD: "已卖出",
     COPY_UNCOLLECTED: "未收藏",
+    COPY_PENDING_LOCATION: "暂不上架（待定位）",
 }
 
 # ---- 电子版状态（设计方案 5.6）----
@@ -252,6 +257,7 @@ RESEARCH_TYPE_ORDER: list[str] = [
 DEFAULT_LANGUAGE = "zh-CN"
 DEFAULT_EBOOK_STATUS = "missing"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
-SESSION_COOKIE_NAME = "yj_session"
+# 允许测试实例通过环境变量换 cookie 名，与主实例（同主机不同端口）隔离登录态；默认不改。
+SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "yj_session").strip() or "yj_session"
 CSRF_HEADER = "X-Yijiashu-Request"
 CSRF_HEADER_VALUE = "1"

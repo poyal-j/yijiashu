@@ -604,6 +604,120 @@ class WishlistItem(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
 
+class RearrangeTask(Base):
+    """V1.2 书架拍照整理任务（识别—校对—应用）。
+
+    任务创建即锁定书库写操作；expected_json 存创建时范围内在架复本快照；
+    apply 时存 before_copies_json / after_copies_json 供撤销校验与恢复。
+    """
+
+    __tablename__ = "rearrange_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", index=True)
+    scope_type: Mapped[str] = mapped_column(String(16), nullable=False, default="all")  # all/shelves/levels
+    scope_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    scope_label: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    expected_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expected_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    applied_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    undone_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    canceled_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    canceled_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    before_copies_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    after_copies_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    before_photos_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    after_photos_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    summary_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    usage_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+
+    photos: Mapped[list["RearrangePhoto"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan", order_by="RearrangePhoto.target_level_code, RearrangePhoto.sequence, RearrangePhoto.id"
+    )
+    slots: Mapped[list["RearrangeSlot"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan", order_by="RearrangeSlot.target_level_code, RearrangeSlot.position, RearrangeSlot.id"
+    )
+    missing: Mapped[list["RearrangeMissing"]] = relationship(
+        back_populates="task", cascade="all, delete-orphan", order_by="RearrangeMissing.id"
+    )
+
+
+class RearrangePhoto(Base):
+    """整理任务的目标层照片（原图/裁剪图；同层 1–3 张按 sequence 左→右）。"""
+
+    __tablename__ = "rearrange_photos"
+    __table_args__ = (Index("ix_rearrange_photos_task_level", "task_id", "target_level_code"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("rearrange_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_level_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    original_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    crop_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    crop_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending/recognized/failed
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tokens_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    cost_cny: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    task: Mapped[RearrangeTask] = relationship(back_populates="photos")
+
+
+class RearrangeSlot(Base):
+    """校对槽位：目标层从左到右的一个位置（AI 匹配/待确认占位/人工指定）。"""
+
+    __tablename__ = "rearrange_slots"
+    __table_args__ = (Index("ix_rearrange_slots_task_level_pos", "task_id", "target_level_code", "position"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("rearrange_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_level_code: Mapped[str] = mapped_column(String(8), nullable=False)
+    photo_id: Mapped[int | None] = mapped_column(ForeignKey("rearrange_photos.id", ondelete="SET NULL"), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    bbox_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    spine_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    suggested_edition_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    edition_id: Mapped[int | None] = mapped_column(ForeignKey("editions.id", ondelete="SET NULL"), nullable=True)
+    copy_id: Mapped[int | None] = mapped_column(ForeignKey("copies.id", ondelete="SET NULL"), nullable=True)
+    confidence: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    is_thin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    unknown_reason: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="ai")  # ai/manual
+    note: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow, onupdate=utcnow)
+
+    task: Mapped[RearrangeTask] = relationship(back_populates="slots")
+
+
+class RearrangeMissing(Base):
+    """缺失复本的处理决定：暂不上架 / 已卖出（分配槽位不落此表）。"""
+
+    __tablename__ = "rearrange_missing"
+    __table_args__ = (UniqueConstraint("task_id", "copy_id", name="uq_rearrange_missing_task_copy"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("rearrange_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    copy_id: Mapped[int] = mapped_column(ForeignKey("copies.id", ondelete="CASCADE"), nullable=False, index=True)
+    resolution: Mapped[str] = mapped_column(String(32), nullable=False)  # pending_location / sold
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
+
+    task: Mapped[RearrangeTask] = relationship(back_populates="missing")
+
+
 class KeyCandidate(Base):
     """AI 推荐的重点候选：仅候选，不自动改变 edition.key_flag；由人决定是否设为重点。"""
 

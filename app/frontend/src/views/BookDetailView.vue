@@ -411,10 +411,12 @@ const copySummary = computed(() => {
   const onShelf = copies.filter((copy) => copy.status === 'on_shelf').length
   const sold = copies.filter((copy) => copy.status === 'sold').length
   const uncollected = copies.filter((copy) => copy.status === 'uncollected').length
+  const pending = copies.filter((copy) => copy.status === 'pending_location').length
   return {
     onShelf,
     sold,
     uncollected,
+    pending,
     hasCopies: copies.length > 0,
     isUncollected: current?.status_summary === 'uncollected',
   }
@@ -422,7 +424,7 @@ const copySummary = computed(() => {
 
 /** 实体册排序：在架按架位/层内顺序，其次已卖出，最后未收藏。 */
 const sortedCopies = computed<Copy[]>(() => {
-  const statusWeight: Record<string, number> = { on_shelf: 0, sold: 1, uncollected: 2 }
+  const statusWeight: Record<string, number> = { on_shelf: 0, pending_location: 1, sold: 2, uncollected: 3 }
   return [...(edition.value?.copies ?? [])].sort((a, b) => {
     const wa = statusWeight[a.status] ?? 9
     const wb = statusWeight[b.status] ?? 9
@@ -1361,6 +1363,9 @@ onBeforeUnmount(() => {
           <span class="copy-summary__item" :class="{ 'is-sold': copySummary.sold > 0 }">
             <span class="copy-summary__dot" aria-hidden="true" />已卖出 <b>{{ copySummary.sold }}</b> 册
           </span>
+          <span v-if="copySummary.pending > 0" class="copy-summary__item is-pending" data-copy-summary-pending>
+            <span class="copy-summary__dot" aria-hidden="true" />待定位 <b>{{ copySummary.pending }}</b> 册
+          </span>
           <span class="copy-summary__item" :class="{ 'is-uncollected': copySummary.isUncollected }">
             <span class="copy-summary__dot" aria-hidden="true" />未收藏<template v-if="copySummary.hasCopies"> <b>{{ copySummary.uncollected }}</b> 册</template>
           </span>
@@ -1387,6 +1392,9 @@ onBeforeUnmount(() => {
                 <template v-else-if="copy.status === 'sold'">
                   原位置 {{ copy.last_location_code || '—' }}<template v-if="copy.sold_at"> · 售出 {{ formatMonth(copy.sold_at) }}</template>
                   <template v-if="copy.sold_note"> · {{ copy.sold_note }}</template>
+                </template>
+                <template v-else-if="copy.status === 'pending_location'">
+                  暂不上架（待定位）<template v-if="copy.last_location_code"> · 原位置 {{ copy.last_location_code }}</template> · 可在下方「重新上架」放回书架
                 </template>
                 <template v-else>未收藏实体册</template>
               </div>
@@ -1447,7 +1455,7 @@ onBeforeUnmount(() => {
                     <Icon name="case" :size="13" />查看书架
                   </button>
                 </template>
-                <template v-else-if="copy.status === 'sold'">
+                <template v-else-if="copy.status === 'sold' || copy.status === 'pending_location'">
                   <button type="button" class="btn btn--primary btn--xs" @click="openCopyOp(copy, 'reshelve')">
                     <Icon name="case" :size="13" />重新上架
                   </button>
@@ -2653,6 +2661,9 @@ onBeforeUnmount(() => {
   background: var(--color-green);
 }
 
+.copy-row__dot.is-pending_location {
+  background: #c78a18;
+}
 .copy-row__dot.is-sold {
   background: #aab2ae;
 }

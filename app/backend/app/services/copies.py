@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..constants import COPY_ON_SHELF, COPY_SOLD
+from ..constants import COPY_ON_SHELF, COPY_PENDING_LOCATION, COPY_SOLD
 from ..db import utcnow
 from ..errors import AppError, conflict, not_found
 from ..models import Copy, Edition, ShelfLevel, User
@@ -379,10 +379,10 @@ def reshelve_copy(
     with COPY_LOCK:
         db.rollback()
         copy = _copy_or_404(db, copy_id)
-        if copy.status != COPY_SOLD:
+        if copy.status not in {COPY_SOLD, COPY_PENDING_LOCATION}:
             raise conflict(
                 "STATE_CONFLICT",
-                "仅已卖出的实体册可以重新上架，请刷新后重试",
+                "仅已卖出或暂不上架（待定位）的实体册可以重新上架，请刷新后重试",
                 {"copy_id": copy.id, "status": copy.status},
             )
         target = db.scalar(select(ShelfLevel).where(ShelfLevel.code == target_code))
@@ -392,6 +392,7 @@ def reshelve_copy(
         preserved_location = copy.last_location_code
         old_sold_at = copy.sold_at
         old_note = copy.sold_note
+        old_status = copy.status
         now = utcnow()
         try:
             new_order = _next_order(db, target_code)
@@ -414,7 +415,7 @@ def reshelve_copy(
                 before={
                     "edition_id": edition.id,
                     "title": edition.title,
-                    "status": COPY_SOLD,
+                    "status": old_status,
                     "last_location_code": preserved_location,
                     "sold_at": _iso(old_sold_at),
                     "sold_note": old_note,

@@ -7,6 +7,7 @@
  */
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { RearrangeStatus } from '../types'
 import BaseSheet from '../components/BaseSheet.vue'
 import BookCover from '../components/BookCover.vue'
 import CopyOperationSheet from '../components/CopyOperationSheet.vue'
@@ -19,6 +20,7 @@ import {
   createShelf,
   deleteShelf,
   deleteShelfLevel,
+  getRearrangeStatus,
   getShelfLevel,
   getShelves,
   renameShelf,
@@ -36,6 +38,14 @@ import type {
 
 const route = useRoute()
 const router = useRouter()
+
+/** V1.2 整理书架入口：仅功能开启时显示；有进行中任务时提示继续。 */
+const rearrangeStatus = ref<RearrangeStatus | null>(null)
+const rearrangeEnabled = computed(() => rearrangeStatus.value?.enabled === true)
+const rearrangeActive = computed(() => rearrangeStatus.value?.active_task ?? null)
+function openRearrange(): void {
+  void router.push('/rearrange')
+}
 
 const shelves = ref<Shelf[]>([])
 const loading = ref(true)
@@ -526,6 +536,13 @@ async function doDeleteLevel(shelf: Shelf, level: ShelfLevel): Promise<void> {
 
 onMounted(() => {
   void loadShelves()
+  void getRearrangeStatus()
+    .then((st) => {
+      rearrangeStatus.value = st
+    })
+    .catch(() => {
+      rearrangeStatus.value = null
+    })
 })
 </script>
 
@@ -533,6 +550,19 @@ onMounted(() => {
   <div class="page page--narrow shelves-page">
     <PageHeader title="书架">
       <template #right>
+        <button
+          v-if="rearrangeEnabled"
+          type="button"
+          class="shelves-manage-btn shelves-rearrange-btn"
+          :class="{ 'is-active': Boolean(rearrangeActive) }"
+          aria-label="整理书架"
+          :title="rearrangeActive ? '有进行中的整理任务，点击继续' : '拍照整理书架（大调整后自动更新位置）'"
+          data-rearrange-entry
+          @click="openRearrange"
+        >
+          <Icon :name="rearrangeActive ? 'lock' : 'layers'" :size="17" />
+          <span>{{ rearrangeActive ? '整理中' : '整理书架' }}</span>
+        </button>
         <button
           type="button"
           class="shelves-manage-btn"

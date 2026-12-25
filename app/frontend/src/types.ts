@@ -38,8 +38,8 @@ export interface TocItem {
 
 export type InfoStatus = 'querying' | 'complete' | 'needs_review' | 'pending_info' | 'not_found'
 export type EbookStatus = 'have' | 'missing' | 'wanted' | 'other_edition' | 'not_needed'
-export type CopyStatus = 'on_shelf' | 'sold' | 'uncollected'
-export type StatusSummary = 'on_shelf' | 'sold' | 'uncollected'
+export type CopyStatus = 'on_shelf' | 'sold' | 'uncollected' | 'pending_location'
+export type StatusSummary = 'on_shelf' | 'sold' | 'uncollected' | 'pending_location'
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'needs_review' | 'failed' | 'canceled'
 export type ScanMode = 'continuous' | 'add' | 'p0'
 export type P0SampleStatus = 'pending' | 'ready' | 'failed' | 'verified'
@@ -1314,4 +1314,235 @@ export interface KeyCandidateListResponse {
   items: DiscoverKeyCandidate[]
   counts: Record<string, number>
   pending_count: number
+}
+
+/* ------------------------------ V1.2 书架拍照整理 ------------------------------ */
+
+export interface RearrangeLevelMeta {
+  code: string
+  shelf_code: string
+  shelf_name: string
+  level_no: number
+  photo_url?: string | null
+}
+
+export interface RearrangeScopePreview {
+  scope_type: 'all' | 'shelves' | 'levels'
+  scope: Record<string, string[]>
+  scope_label: string
+  levels: RearrangeLevelMeta[]
+  level_count: number
+  expected_count: number
+  edition_count: number
+  nonempty_levels: string[]
+  estimated_photos: number
+}
+
+export interface RearrangeStatus {
+  enabled: boolean
+  active_task: {
+    id: number
+    status: string
+    scope_label: string
+    expected_count: number
+    created_by_name: string
+    created_at: string
+  } | null
+}
+
+export interface RearrangePhoto {
+  id: number
+  target_level_code: string
+  sequence: number
+  status: 'pending' | 'recognized' | 'failed' | string
+  error: string | null
+  width: number | null
+  height: number | null
+  cropped: boolean
+  crop: RearrangeCrop | null
+  image_url: string
+  original_url: string
+  books_count: number
+  notes: string
+}
+
+export interface RearrangeSlotBook {
+  id: number
+  title: string
+  author_text: string
+  isbn13: string | null
+  volume_label: string | null
+}
+
+export interface RearrangeSlotCopy {
+  id: number
+  volume_label: string | null
+  status: string
+  shelf_level_code: string | null
+  shelf_order: number | null
+  last_location_code: string | null
+  location_label: string | null
+}
+
+export interface RearrangeSlot {
+  id: number
+  target_level_code: string
+  position: number
+  photo_id: number | null
+  bbox: number[] | null
+  spine_text: string
+  confidence: string | null
+  is_thin: boolean
+  unknown_reason: string
+  source: 'ai' | 'manual' | string
+  note: string
+  suggested_edition_id: number | null
+  edition_id: number | null
+  copy_id: number | null
+  edition: RearrangeSlotBook | null
+  copy: RearrangeSlotCopy | null
+  current_location: string | null
+  target_location: string
+  issue: 'unresolved' | 'copy_shortage' | null
+}
+
+export interface RearrangeMissingItem {
+  copy_id: number
+  edition_id: number
+  title: string | null
+  authors: Array<{ name?: string; role?: string } | string>
+  author_text: string
+  isbn13: string | null
+  volume_label: string | null
+  old_level: string | null
+  old_order: number | null
+  resolution: 'pending_location' | 'sold' | null
+  unresolved: boolean
+}
+
+export interface RearrangeBlocker {
+  type: string
+  message: string
+  slot_id?: number
+  copy_id?: number
+  level_code?: string
+  position?: number
+}
+
+export interface RearrangeLevel extends RearrangeLevelMeta {
+  old_count: number
+  photos: RearrangePhoto[]
+  slots: RearrangeSlot[]
+  slot_count: number
+  unresolved_count: number
+  has_photo: boolean
+  has_recognized_photo: boolean
+  is_target: boolean
+}
+
+export interface RearrangeUsage {
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
+  cost_cny?: number
+  calls?: number
+}
+
+export interface RearrangeApplySummary {
+  expected_count?: number
+  target_levels?: string[]
+  slot_count?: number
+  moved_copies?: number
+  cross_level_count?: number
+  cross_shelf_count?: number
+  pending_location_count?: number
+  sold_count?: number
+  update_level_photos?: boolean
+  usage?: RearrangeUsage
+}
+
+export interface RearrangeTaskDetail {
+  id: number
+  status: 'draft' | 'reviewing' | 'ready' | 'applied' | 'canceled' | 'undone' | string
+  scope_type: 'all' | 'shelves' | 'levels'
+  scope: Record<string, string[]>
+  scope_label: string
+  expected_count: number
+  expected_editions: number
+  created_by_name: string
+  created_at: string
+  updated_at: string
+  applied_by_name: string | null
+  applied_at: string | null
+  undone_at: string | null
+  canceled_at: string | null
+  can_apply: boolean
+  can_edit: boolean
+  is_active: boolean
+  blockers: RearrangeBlocker[]
+  blocker_count: number
+  missing: RearrangeMissingItem[]
+  missing_count: number
+  unresolved_missing_count: number
+  photos: RearrangePhoto[]
+  slots: RearrangeSlot[]
+  levels: RearrangeLevel[]
+  slot_count: number
+  photo_count: number
+  unresolved_slot_count: number
+  usage: RearrangeUsage
+  cost_soft_cap_cny: number
+  over_cost_soft_cap: boolean
+  summary: RearrangeApplySummary
+}
+
+export interface RearrangeTaskListItem {
+  id: number
+  status: string
+  scope_type: string
+  scope_label: string
+  expected_count: number
+  created_by_name: string
+  created_at: string
+  applied_at: string | null
+  undone_at: string | null
+  summary: RearrangeApplySummary
+}
+
+export interface RearrangeTaskListResponse {
+  items: RearrangeTaskListItem[]
+  active_task_id: number | null
+  enabled: boolean
+}
+
+export interface RearrangeSearchCopy {
+  id: number
+  volume_label: string | null
+  shelf_level_code: string | null
+  location_label: string | null
+  status: string
+}
+
+export interface RearrangeSearchItem {
+  id: number
+  title: string
+  author_text: string
+  isbn13: string | null
+  volume_label: string | null
+  publisher: string | null
+  in_task: boolean
+  copies: RearrangeSearchCopy[]
+}
+
+export interface RearrangeSearchResponse {
+  items: RearrangeSearchItem[]
+  mode: string
+  query?: string
+}
+
+export interface RearrangeCrop {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
 }

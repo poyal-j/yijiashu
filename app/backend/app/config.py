@@ -66,6 +66,18 @@ class Settings(BaseSettings):
     # 留空时使用 data/backups；可设为工作室 PC 上的其他备份目录
     backup_dir: str = ""
 
+    # ---- V1.2 书架拍照整理（识别—校对—应用）----
+    # 功能开关：默认关闭，入口不显示；开发/演练环境显式设为 true。
+    rearrange_enabled: bool = False
+    rearrange_max_photos_per_level: int = 3
+    rearrange_max_photo_bytes: int = 20 * 1024 * 1024
+    rearrange_recognize_timeout_seconds: float = 180.0
+    rearrange_vision_max_tokens: int = 8000
+    # 费用估算（元/百万 tokens，按空闲时段配置；仅用于任务内估算，不参与计费）
+    rearrange_input_price_per_m_cny: float = 1.0
+    rearrange_output_price_per_m_cny: float = 4.0
+    rearrange_cost_soft_cap_cny: float = 50.0
+
     # ---- V1.1 自动月报失败重试 + 邮件通知 ----
     research_max_attempts: int = 3          # 含首次尝试；连续失败达到该次数后发邮件
     research_retry_delay_minutes: int = 15  # 每次失败后的重试间隔
@@ -100,6 +112,11 @@ class Settings(BaseSettings):
     @property
     def ebooks_path(self) -> Path:
         return self.data_path / "ebooks"
+
+    @property
+    def rearrange_path(self) -> Path:
+        """整理任务照片存放在 covers/rearrange 下，复用现有备份/恢复对 covers 的覆盖。"""
+        return self.covers_path / "rearrange"
 
     @property
     def deepseek_api_key(self) -> str:

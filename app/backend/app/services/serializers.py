@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..constants import (
     COPY_ON_SHELF,
+    COPY_PENDING_LOCATION,
     COPY_SOLD,
     COPY_UNCOLLECTED,
     INFO_STATUS_LABELS,
@@ -63,10 +64,13 @@ def _copy_counts(edition: Edition) -> dict:
     on_shelf = [c for c in copies if c.status == COPY_ON_SHELF]
     sold = [c for c in copies if c.status == COPY_SOLD]
     uncollected = [c for c in copies if c.status == COPY_UNCOLLECTED]
+    pending = [c for c in copies if c.status == COPY_PENDING_LOCATION]
     if on_shelf:
         summary = "on_shelf"
     elif sold:
         summary = "sold"
+    elif pending:
+        summary = COPY_PENDING_LOCATION
     else:
         summary = "uncollected"
     first = sorted(on_shelf, key=lambda c: (c.shelf_level_code or "", c.shelf_order or 0))[0] if on_shelf else None
@@ -76,6 +80,7 @@ def _copy_counts(edition: Edition) -> dict:
         "on_shelf_count": len(on_shelf),
         "sold_count": len(sold),
         "uncollected_count": len(uncollected),
+        "pending_location_count": len(pending),
         "first_on_shelf": first,
     }
 
