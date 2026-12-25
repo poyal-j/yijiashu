@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # ---- 书目信息状态（与设计方案 4.5 对应）----
 INFO_QUERYING = "querying"
