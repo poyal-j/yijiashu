@@ -1,6 +1,8 @@
 """共享常量：状态、分类、P0 样本类型、价格快照等。"""
 from __future__ import annotations
 
+import os
+
 APP_VERSION = "1.1.0"
 
 # ---- 书目信息状态（与设计方案 4.5 对应）----
@@ -255,6 +257,7 @@ RESEARCH_TYPE_ORDER: list[str] = [
 DEFAULT_LANGUAGE = "zh-CN"
 DEFAULT_EBOOK_STATUS = "missing"
 DEFAULT_TIMEZONE = "Asia/Shanghai"
-SESSION_COOKIE_NAME = "yj_session"
+# 允许测试实例通过环境变量换 cookie 名，与主实例（同主机不同端口）隔离登录态；默认不改。
+SESSION_COOKIE_NAME = os.getenv("SESSION_COOKIE_NAME", "yj_session").strip() or "yj_session"
 CSRF_HEADER = "X-Yijiashu-Request"
 CSRF_HEADER_VALUE = "1"
